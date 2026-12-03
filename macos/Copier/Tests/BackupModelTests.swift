@@ -148,7 +148,7 @@ private func makeModel(
     freeBytes: Int64 = 1 << 40,
     transfer: (any FileTransferring)? = nil
 ) -> BackupModel {
-    let suite = UserDefaults(suiteName: "copier-tests-\(UUID().uuidString)")!
+    let suite = InMemoryDefaults()
     let settings = SettingsStore(defaults: suite)
     settings.selectedDestination = fixture.destination.path
     let model = BackupModel(

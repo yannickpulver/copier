@@ -88,7 +88,7 @@ struct CredentialResolverTests {
 
     @Test("a reference that cannot be read fails the whole config with its reason")
     func configReportsReferenceFailure() async throws {
-        let defaults = UserDefaults(suiteName: "copier-core-tests-\(UUID().uuidString)")!
+        let defaults = InMemoryDefaults()
         let store = SettingsStore(defaults: defaults)
         store.synologyHost = "nas.local"
         store.synologyUser = "yannick"

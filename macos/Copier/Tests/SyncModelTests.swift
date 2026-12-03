@@ -31,7 +31,7 @@ private struct SyncFixture {
 
 @MainActor
 private func makeModel(_ fixture: SyncFixture) -> SyncModel {
-    let settings = SettingsStore(defaults: UserDefaults(suiteName: "copier-sync-tests-\(UUID().uuidString)")!)
+    let settings = SettingsStore(defaults: InMemoryDefaults())
     let model = SyncModel(settings: settings)
     model.appendSourceName = false
     model.syncFinderTags = false

@@ -6,7 +6,7 @@ import Testing
 @Suite("SettingsModel")
 struct SettingsModelTests {
     private func makeModel() -> (SettingsModel, SettingsStore, KeychainStore) {
-        let defaults = UserDefaults(suiteName: "copier-settings-tests-\(UUID().uuidString)")!
+        let defaults = InMemoryDefaults()
         let store = SettingsStore(defaults: defaults)
         let keychain = KeychainStore(service: "copier.tests.\(UUID().uuidString)")
         return (SettingsModel(store: store, keychain: keychain), store, keychain)
