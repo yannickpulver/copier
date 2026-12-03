@@ -157,7 +157,8 @@ public enum FolderSync {
         files: [SyncFile],
         destinationRoot: URL,
         progress: (@Sendable (Int, Int, String) -> Void)? = nil,
-        onBytes: (@Sendable (Int64) -> Void)? = nil
+        onBytes: (@Sendable (Int64) -> Void)? = nil,
+        log: TransferLog? = nil
     ) async -> SyncCopyResult {
         var failures: [CopyFailure] = []
         var copied = 0
@@ -175,6 +176,7 @@ public enum FolderSync {
                     withIntermediateDirectories: true
                 )
                 try await TransferService.copyOne(from: file.url, to: destination, onBytes: onBytes)
+                log?.record(.sync, source: file.url, destination: destination, bytes: file.size)
                 copied += 1
             } catch let error as BackupError {
                 if case .cancelled = error {
