@@ -163,9 +163,12 @@ public struct TransferService: FileTransferring, Sendable {
     public static let chunkSize = 4 * 1024 * 1024
 
     private let freeSpace: any FreeSpaceProviding
+    /// Gets one line per copied file. `nil` keeps tests out of the real log.
+    private let log: TransferLog?
 
-    public init(freeSpace: any FreeSpaceProviding = SystemFreeSpaceProvider()) {
+    public init(freeSpace: any FreeSpaceProviding = SystemFreeSpaceProvider(), log: TransferLog? = nil) {
         self.freeSpace = freeSpace
+        self.log = log
     }
 
     // MARK: Preflight
@@ -282,6 +285,7 @@ public struct TransferService: FileTransferring, Sendable {
 
         var cancelled = false
 
+        let log = self.log
         await withTaskGroup(of: (Int, JobOutcome).self) { group in
             var next = 0
             let limit = min(Self.concurrency, prepared.count)
@@ -306,6 +310,7 @@ public struct TransferService: FileTransferring, Sendable {
                                 tracker.addBytes(delta, index: index, currentFile: item.job.file.name)
                             }
                         )
+                        log?.record(.backup, source: item.job.file.url, destination: destination, bytes: item.job.file.size)
                         return (index, .done)
                     } catch let error as BackupError {
                         if case .cancelled = error { return (index, .cancelled) }

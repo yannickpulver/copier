@@ -83,10 +83,12 @@ final class SyncModel {
     private var speed = SpeedEstimator()
 
     private let settings: SettingsStore
+    private let log: TransferLog?
     private var work: Task<Void, Never>?
 
-    init(settings: SettingsStore = SettingsStore()) {
+    init(settings: SettingsStore = SettingsStore(), log: TransferLog? = nil) {
         self.settings = settings
+        self.log = log
         target = settings.syncTarget.map { URL(fileURLWithPath: $0) }
         appendSourceName = settings.syncAppendSourceName
     }
@@ -391,6 +393,7 @@ final class SyncModel {
             self.secondsRemaining = self.speed.timeRemaining(bytesDone: tick.bytesDone, bytesTotal: self.bytesTotal)
         }
         let prefixFailures = allResults.count > 1
+        let log = self.log
 
         work = Task.detached { [weak self] in
             var totalCopied = 0
@@ -430,7 +433,8 @@ final class SyncModel {
                                 bytesDone: baseBytesOffset + snapshot.bytesDone
                             )
                         )
-                    }
+                    },
+                    log: log
                 )
                 totalCopied += outcome.copied
                 if prefixFailures {

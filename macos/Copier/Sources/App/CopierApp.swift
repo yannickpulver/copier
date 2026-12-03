@@ -23,12 +23,13 @@ struct CopierApp: App {
             initialValue: BackupModel(
                 dependencies: BackupDependencies(
                     volumes: VolumeLister(fixtureCard: Self.fixtureCard),
-                    settings: store
+                    settings: store,
+                    transfer: TransferService(log: Self.transferLog)
                 ),
                 effects: effects
             )
         )
-        _sync = State(initialValue: SyncModel(settings: store))
+        _sync = State(initialValue: SyncModel(settings: store, log: Self.transferLog))
         _settings = State(initialValue: SettingsModel(store: store))
     }
 
@@ -70,6 +71,17 @@ struct CopierApp: App {
             }
         }
     }
+
+    /// Every copied file, in `~/Library/Logs/Copier/transfers.tsv`
+    /// (`COPIER_TRANSFER_LOG=<file>` in debug builds, so test runs stay out of it).
+    static let transferLog: TransferLog = {
+        #if DEBUG
+            if let path = ProcessInfo.processInfo.environment["COPIER_TRANSFER_LOG"], !path.isEmpty {
+                return TransferLog(fileURL: URL(fileURLWithPath: path))
+            }
+        #endif
+        return TransferLog()
+    }()
 
     /// In debug builds the repo's `dev-fixtures/test-sd` (or `COPIER_FIXTURE_CARD`)
     /// shows up as a card, so the app is usable without hardware.

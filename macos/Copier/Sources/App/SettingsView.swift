@@ -278,8 +278,15 @@ private struct GeneralChapter: View {
             }
             .pickerStyle(.segmented)
             Toggle("Check for updates automatically", isOn: $updater.automaticallyChecksForUpdates)
+            LabeledContent("Transfer log") {
+                Button("Show in Finder") { Self.revealTransferLog() }
+            }
         } header: {
             ChapterHeader(title: "General", section: "App")
+        } footer: {
+            Text("The transfer log lists every copied file with date, source and destination.")
+                .font(Theme.secondary)
+                .foregroundStyle(.secondary)
         }
         .id(SettingsChapter.general)
 
@@ -313,6 +320,18 @@ private struct GeneralChapter: View {
                 }
             }
             .font(Theme.secondary)
+        }
+    }
+
+    /// Selects the log in Finder, or opens its folder before the first copy.
+    private static func revealTransferLog() {
+        let file = CopierApp.transferLog.fileURL
+        if FileManager.default.fileExists(atPath: file.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        } else {
+            let folder = file.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(folder)
         }
     }
 }
