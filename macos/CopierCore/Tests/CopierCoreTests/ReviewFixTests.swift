@@ -162,7 +162,7 @@ struct SynologyConnectionTests {
         password: String? = "pw",
         folders: [String] = []
     ) -> SettingsStore {
-        let defaults = UserDefaults(suiteName: "copier-core-tests-\(UUID().uuidString)")!
+        let defaults = InMemoryDefaults()
         let store = SettingsStore(defaults: defaults)
         store.synologyHost = host
         store.synologyUser = user

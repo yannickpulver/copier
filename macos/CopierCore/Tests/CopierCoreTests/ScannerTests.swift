@@ -128,8 +128,7 @@ struct VolumeListerTests {
 @Suite("SettingsStore")
 struct SettingsStoreTests {
     private func makeStore() throws -> (SettingsStore, UserDefaults) {
-        let suiteName = "copier-core-tests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = InMemoryDefaults()
         return (SettingsStore(defaults: defaults), defaults)
     }
 
