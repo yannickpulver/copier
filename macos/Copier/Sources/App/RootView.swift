@@ -17,10 +17,19 @@ final class AppRouter {
     var screen: Screen = .backup
     /// The chapter Settings should scroll to; cleared once it has.
     var settingsChapter: SettingsChapter?
+    /// Opens the main window, also after it was closed. Set once the window has shown.
+    @ObservationIgnored var openMainWindow: (() -> Void)?
 
     func openSettings(_ chapter: SettingsChapter? = nil) {
         settingsChapter = chapter
         screen = .settings
+    }
+
+    /// Brings the main window to the front, back from the background if it was closed.
+    func showMainWindow() {
+        NSApp.setActivationPolicy(.regular)
+        openMainWindow?()
+        NSApp.activate()
     }
 }
 
@@ -31,6 +40,7 @@ struct RootView: View {
     var settings: SettingsModel
     @Bindable var router: AppRouter
     var updater: Updater
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         NavigationSplitView {
@@ -50,28 +60,12 @@ struct RootView: View {
             await backup.refreshCards()
             await backup.checkLocations()
         }
-        .task { await Self.watchVolumes(backup) }
-        .modifier(DebugSnapshotModifier(model: backup, sync: sync, router: router))
-    }
-
-    /// Mount / unmount / rename notifications drive the card list.
-    private static func watchVolumes(_ model: BackupModel) async {
-        let center = NSWorkspace.shared.notificationCenter
-        await withTaskGroup(of: Void.self) { group in
-            for name in [NSWorkspace.didMountNotification, NSWorkspace.didRenameVolumeNotification] {
-                group.addTask {
-                    for await _ in center.notifications(named: name) {
-                        await model.refreshCards()
-                    }
-                }
-            }
-            group.addTask {
-                for await note in center.notifications(named: NSWorkspace.didUnmountNotification) {
-                    let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
-                    await model.handleUnmount(url)
-                }
-            }
+        .onAppear {
+            router.openMainWindow = { [openWindow] in openWindow(id: "main") }
+            // Back from the background (no Dock icon) when the window reopens.
+            NSApp.setActivationPolicy(.regular)
         }
+        .modifier(DebugSnapshotModifier(model: backup, sync: sync, router: router))
     }
 }
 

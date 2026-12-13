@@ -278,13 +278,19 @@ private struct GeneralChapter: View {
             }
             .pickerStyle(.segmented)
             Toggle("Check for updates automatically", isOn: $updater.automaticallyChecksForUpdates)
+            Toggle("Open when an SD card is inserted", isOn: $model.openOnCardInsert)
+                .onChange(of: model.openOnCardInsert) { _, enabled in LoginItem.set(enabled) }
             LabeledContent("Transfer log") {
                 Button("Show in Finder") { Self.revealTransferLog() }
             }
         } header: {
             ChapterHeader(title: "General", section: "App")
         } footer: {
-            Text("The transfer log lists every copied file with date, source and destination.")
+            Text("""
+                With “Open when an SD card is inserted”, Copier starts at login and keeps running \
+                without a Dock icon after you close its window. \
+                The transfer log lists every copied file with date, source and destination.
+                """)
                 .font(Theme.secondary)
                 .foregroundStyle(.secondary)
         }

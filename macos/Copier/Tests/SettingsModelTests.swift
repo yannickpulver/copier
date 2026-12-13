@@ -87,4 +87,15 @@ struct SettingsModelTests {
         #expect(model.synologyFolders == ["/photo", "/photo/2026"])
         #expect(store.synologyFolders == ["/photo", "/photo/2026"])
     }
+
+    @Test("opening on card insert is off until switched on, and survives a relaunch")
+    func openOnCardInsertPersists() {
+        let (model, store, keychain) = makeModel()
+        #expect(model.openOnCardInsert == false)
+
+        model.openOnCardInsert = true
+
+        #expect(store.openOnCardInsert)
+        #expect(SettingsModel(store: store, keychain: keychain).openOnCardInsert)
+    }
 }
