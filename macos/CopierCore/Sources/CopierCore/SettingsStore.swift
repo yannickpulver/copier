@@ -23,6 +23,7 @@ public final class SettingsStore: @unchecked Sendable {
         public static let syncAppendSourceName = "copier.syncAppendSourceName"
         public static let cameraSubfolders = "copier.cameraSubfolders"
         public static let appearance = "copier.appearance"
+        public static let openOnCardInsert = "copier.openOnCardInsert"
     }
 
     private let defaults: UserDefaults
@@ -118,6 +119,13 @@ public final class SettingsStore: @unchecked Sendable {
         set { defaults.set(newValue, forKey: Key.appearance) }
     }
 
+    /// Whether Copier starts at login, waits in the background and opens its window
+    /// when a card is inserted. Off by default.
+    public var openOnCardInsert: Bool {
+        get { defaults.bool(forKey: Key.openOnCardInsert) }
+        set { defaults.set(newValue, forKey: Key.openOnCardInsert) }
+    }
+
     /// Whether files go into a `<camera>` subfolder.
     public var cameraSubfolders: Bool {
         get { defaults.bool(forKey: Key.cameraSubfolders) }
@@ -143,7 +151,7 @@ public final class SettingsStore: @unchecked Sendable {
             Key.checkPaths, Key.transferDestinations, Key.selectedDestination,
             Key.synologyHost, Key.synologyPort, Key.synologyUser, Key.synologyPassword,
             Key.synologySecure, Key.synologyFolders, Key.dateFormat, Key.folderSeparator,
-            Key.syncTarget, Key.syncAppendSourceName, Key.cameraSubfolders,
+            Key.syncTarget, Key.syncAppendSourceName, Key.cameraSubfolders, Key.openOnCardInsert,
         ]
         for key in keys { defaults.removeObject(forKey: key) }
     }

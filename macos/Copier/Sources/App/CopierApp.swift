@@ -5,30 +5,28 @@ import UserNotifications
 
 @main
 struct CopierApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var backup: BackupModel
     @State private var sync: SyncModel
     @State private var settings: SettingsModel
-    @State private var router = AppRouter()
+    @State private var router: AppRouter
     @State private var updater = Updater()
 
     init() {
-        #if DEBUG
-            // `COPIER_DEFAULTS_SUITE` keeps a test run out of the real settings.
-            let store = SettingsStore(defaults: DebugSupport.defaults)
-        #else
-            let store = SettingsStore()
-        #endif
+        let store = Self.settingsStore
         let effects = LiveBackupEffects()
-        _backup = State(
-            initialValue: BackupModel(
-                dependencies: BackupDependencies(
-                    volumes: VolumeLister(fixtureCard: Self.fixtureCard),
-                    settings: store,
-                    transfer: TransferService(log: Self.transferLog)
-                ),
-                effects: effects
-            )
+        let backup = BackupModel(
+            dependencies: BackupDependencies(
+                volumes: VolumeLister(fixtureCard: Self.fixtureCard),
+                settings: store,
+                transfer: TransferService(log: Self.transferLog)
+            ),
+            effects: effects
         )
+        let router = AppRouter()
+        _backup = State(initialValue: backup)
+        _router = State(initialValue: router)
+        Task { await VolumeWatcher.run(backup: backup, router: router, store: store) }
         _sync = State(initialValue: SyncModel(settings: store, log: Self.transferLog))
         _settings = State(initialValue: SettingsModel(store: store))
     }
@@ -71,6 +69,15 @@ struct CopierApp: App {
             }
         }
     }
+
+    /// `COPIER_DEFAULTS_SUITE` keeps a debug test run out of the real settings.
+    static let settingsStore: SettingsStore = {
+        #if DEBUG
+            SettingsStore(defaults: DebugSupport.defaults)
+        #else
+            SettingsStore()
+        #endif
+    }()
 
     /// Every copied file, in `~/Library/Logs/Copier/transfers.tsv`
     /// (`COPIER_TRANSFER_LOG=<file>` in debug builds, so test runs stay out of it).

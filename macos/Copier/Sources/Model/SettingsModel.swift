@@ -80,6 +80,11 @@ final class SettingsModel {
         didSet { store.appearance = appearance.rawValue }
     }
 
+    /// Start at login and open the window when a card is inserted.
+    var openOnCardInsert: Bool {
+        didSet { store.openOnCardInsert = openOnCardInsert }
+    }
+
     private(set) var connection: ConnectionState = .idle
     /// Bumped whenever something the check-location pills show has changed.
     private(set) var locationsRevision = 0
@@ -102,6 +107,7 @@ final class SettingsModel {
         dateFormat = store.dateFormat
         folderSeparator = store.folderSeparator
         appearance = Appearance(rawValue: store.appearance) ?? .system
+        openOnCardInsert = store.openOnCardInsert
     }
 
     private func storePassword(_ value: String) {
