@@ -36,7 +36,7 @@ jobs:
           fi
 
   build-macos:
-    runs-on: macos-26
+    runs-on: macos-latest
     needs: check-tag
     if: needs.check-tag.outputs.exists != 'true' || github.event_name == 'pull_request'
     env:
