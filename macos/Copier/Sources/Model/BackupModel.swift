@@ -222,7 +222,7 @@ final class BackupModel {
     private var separatedDayIDs: Set<String> = []
     private(set) var existingFolderNames: [String] = []
     var cameraSubfolders: Bool = false {
-        didSet { dependencies.settings.cameraSubfolders = cameraSubfolders }
+        didSet { if remembersChoices { dependencies.settings.cameraSubfolders = cameraSubfolders } }
     }
     private(set) var destination: URL?
     private(set) var destinationFreeBytes: Int64?
@@ -241,19 +241,31 @@ final class BackupModel {
 
     let dependencies: BackupDependencies
     private let effects: any BackupEffects
+    /// `false` keeps a one-off run (the command line) from changing the saved settings.
+    private let remembersChoices: Bool
     private var filesByURL: [URL: MediaFile] = [:]
     /// Every listed file that is not backed up yet — what "Select all" ticks.
     private var selectableIDs: Set<URL> = []
     private var work: Task<Void, Never>?
     /// The location probe that is currently running, if any.
     private var locationCheck: Task<Void, Never>?
+    /// The check whether the picked folders already use camera subfolders, if any.
+    private var cameraCheck: Task<Void, Never>?
     private var speed = SpeedEstimator()
 
-    init(dependencies: BackupDependencies = BackupDependencies(), effects: any BackupEffects = SilentBackupEffects()) {
+    /// - Parameter destination: where to back up to; the saved choice when `nil`.
+    init(
+        dependencies: BackupDependencies = BackupDependencies(),
+        effects: any BackupEffects = SilentBackupEffects(),
+        destination: URL? = nil,
+        remembersChoices: Bool = true
+    ) {
         self.dependencies = dependencies
         self.effects = effects
+        self.remembersChoices = remembersChoices
         cameraSubfolders = dependencies.settings.cameraSubfolders
-        destination = dependencies.settings.selectedDestination.map { URL(fileURLWithPath: $0) }
+        self.destination = destination
+            ?? dependencies.settings.selectedDestination.map { URL(fileURLWithPath: $0) }
             ?? dependencies.settings.transferDestinations.first.map { URL(fileURLWithPath: $0) }
         locations = Self.configuredLocations(dependencies.settings)
     }
@@ -768,7 +780,7 @@ final class BackupModel {
         }
         guard !selected.isEmpty else { return }
         let files = tickedFiles
-        Task { [weak self] in
+        cameraCheck = Task { [weak self] in
             let auto = await Task.detached {
                 FolderNaming.autoCheckCameraSubfolder(files: files, selectedExistingFolders: selected)
             }.value
@@ -1069,6 +1081,17 @@ final class BackupModel {
         }
         phase = .done
         effects.backupFinished(files: progress?.filesTotal ?? 0, failures: outcome.failures.count)
+    }
+
+    /// Wait until the running scan or copy, and everything it started, is done.
+    func settle() async {
+        var last: Task<Void, Never>?
+        // Starting a backup replaces its preflight task with the copy task.
+        while let current = work, current != last {
+            last = current
+            await current.value
+        }
+        await cameraCheck?.value
     }
 
     /// Cancel a running scan or copy.

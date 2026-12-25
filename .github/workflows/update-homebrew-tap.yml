@@ -63,6 +63,8 @@ jobs:
             depends_on macos: ">= :tahoe"
 
             app "Copier.app"
+            # The app's own binary is also the command line tool.
+            binary "#{appdir}/Copier.app/Contents/MacOS/Copier", target: "copier"
 
             zap trash: [
               "~/Library/Preferences/com.yannickpulver.copier.plist",
