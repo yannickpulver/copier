@@ -57,7 +57,8 @@ if [ ! -f "$APPCAST" ]; then
   (cd macos/CopierCore && swift test) > "$OUT/test.log" 2>&1 || fail "tests failed, see $OUT/test.log"
 
   step "Build $VERSION ($BUILD)"
-  (cd macos && tuist generate --no-open) > "$OUT/build.log" 2>&1 || fail "tuist failed, see $OUT/build.log"
+  # Tuist caches the manifest and would miss a changed VERSION file, but not this variable.
+  (cd macos && TUIST_COPIER_VERSION="$VERSION" tuist generate --no-open) > "$OUT/build.log" 2>&1 || fail "tuist failed, see $OUT/build.log"
   xcodebuild archive \
     -workspace macos/Copier.xcworkspace -scheme Copier -configuration Release \
     -destination "generic/platform=macOS" \
@@ -74,6 +75,10 @@ if [ ! -f "$APPCAST" ]; then
   plutil -insert signingStyle -string manual "$OUT/ExportOptions.plist"
   xcodebuild -exportArchive -archivePath "$OUT/Copier.xcarchive" -exportPath "$OUT/export" \
     -exportOptionsPlist "$OUT/ExportOptions.plist" >> "$OUT/build.log" 2>&1 || fail "export failed, see $OUT/build.log"
+
+  BUILT=$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")
+  BUILT="$BUILT ($(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist"))"
+  [ "$BUILT" = "$VERSION ($BUILD)" ] || fail "built $BUILT instead of $VERSION ($BUILD)"
 
   step "Notarize"
   ditto -c -k --keepParent "$APP" "$ZIP"
