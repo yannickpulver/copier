@@ -26,6 +26,23 @@ Universal binary (Apple Silicon and Intel), requires macOS 26 (Tahoe) or later.
 - Separates media files from non-media ("likely not needed")
 - Click any file to reveal in Finder
 
+## Command line
+
+`copier` does what the app does, with the same settings. Homebrew links it on install. For a copy installed another way:
+
+```sh
+ln -s /Applications/Copier.app/Contents/MacOS/Copier /opt/homebrew/bin/copier
+```
+
+```sh
+copier scan                                      # what is new on the card, per day
+copier backup --title "2026-12-20=Paris"         # preview
+copier backup --title "2026-12-20=Paris" --run   # copy
+copier sync ~/Pictures/Paris --to /Volumes/nas/Photos --append-name --run
+```
+
+`backup` and `sync` only copy with `--run`. Scripts and agents can add `--json`. `copier help` lists every option.
+
 ## Build
 
 The app is a Tuist-generated Xcode project at `macos/`, with core logic in the `macos/CopierCore` Swift package.

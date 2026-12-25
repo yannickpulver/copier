@@ -57,13 +57,13 @@ final class SyncModel {
     }
     var target: URL? {
         didSet {
-            settings.syncTarget = target?.path
+            if remembersChoices { settings.syncTarget = target?.path }
             if oldValue != target { resetResults() }
         }
     }
     var appendSourceName: Bool {
         didSet {
-            settings.syncAppendSourceName = appendSourceName
+            if remembersChoices { settings.syncAppendSourceName = appendSourceName }
             if oldValue != appendSourceName { resetResults() }
         }
     }
@@ -85,9 +85,12 @@ final class SyncModel {
     private let settings: SettingsStore
     private let log: TransferLog?
     private var work: Task<Void, Never>?
+    /// `false` keeps a one-off run (the command line) from changing the saved settings.
+    private let remembersChoices: Bool
 
-    init(settings: SettingsStore = SettingsStore(), log: TransferLog? = nil) {
+    init(settings: SettingsStore = SettingsStore(), log: TransferLog? = nil, remembersChoices: Bool = true) {
         self.settings = settings
+        self.remembersChoices = remembersChoices
         self.log = log
         target = settings.syncTarget.map { URL(fileURLWithPath: $0) }
         appendSourceName = settings.syncAppendSourceName
@@ -364,7 +367,18 @@ final class SyncModel {
 
     /// Copy the missing/different files for every source and write the pending tag
     /// updates. Stops at the first source whose copy is cancelled.
-    func copyMissing() {
+    ///
+    /// - Parameter replacing: `false` leaves files alone that the target already has with
+    ///   another size.
+    func copyMissing(replacing: Bool = true) {
+        if !replacing {
+            for index in results.indices {
+                let destination = results[index].destination
+                let kept = Set(results[index].diff.different.map { destination.appendingPathComponent($0.relativePath) })
+                results[index].diff.different = []
+                results[index].tagUpdates.removeAll { kept.contains($0.destinationURL) }
+            }
+        }
         let allResults = results
         guard !allResults.isEmpty else { return }
         let totalFiles = allResults.reduce(0) { $0 + $1.diff.missing.count + $1.diff.different.count }
@@ -479,6 +493,11 @@ final class SyncModel {
                 }
             }
         }
+    }
+
+    /// Wait until the running compare or copy is done.
+    func settle() async {
+        await work?.value
     }
 
     func cancel() {

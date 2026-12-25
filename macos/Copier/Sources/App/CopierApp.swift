@@ -3,7 +3,6 @@ import CopierCore
 import SwiftUI
 import UserNotifications
 
-@main
 struct CopierApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var backup: BackupModel
@@ -92,7 +91,7 @@ struct CopierApp: App {
 
     /// In debug builds the repo's `dev-fixtures/test-sd` (or `COPIER_FIXTURE_CARD`)
     /// shows up as a card, so the app is usable without hardware.
-    private static var fixtureCard: URL? {
+    static var fixtureCard: URL? {
         #if DEBUG
             if let path = ProcessInfo.processInfo.environment["COPIER_FIXTURE_CARD"], !path.isEmpty {
                 return URL(fileURLWithPath: path)

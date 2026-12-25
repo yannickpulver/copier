@@ -129,7 +129,7 @@ let project = Project(
             infoPlist: .default,
             // The model layer is compiled straight into the test bundle, so the tests
             // need no host application and never launch the UI.
-            sources: ["Copier/Tests/**", "Copier/Sources/Model/**"],
+            sources: ["Copier/Tests/**", "Copier/Sources/Model/**", "Copier/Sources/CLI/**"],
             dependencies: [
                 .package(product: "CopierCore"),
             ],
