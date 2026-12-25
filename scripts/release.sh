@@ -87,7 +87,8 @@ if [ ! -f "$APPCAST" ]; then
   step "Sign the update"
   SIGN=$(find macos/.build/release/DerivedData/SourcePackages/artifacts -path '*/Sparkle/bin/sign_update' | head -n 1)
   # Prints `sparkle:edSignature="…" length="…"`, the attributes of <enclosure>.
-  SIGNATURE=$("$SIGN" "$ZIP")
+  # It prints its errors there too, e.g. when the keychain prompt was cancelled.
+  SIGNATURE=$("$SIGN" "$ZIP") || fail "sign_update: $SIGNATURE"
   # Same feed as in .github/workflows/release.yml. Written last: it marks a finished build.
   cat > "$APPCAST.tmp" <<XML
 <?xml version="1.0" encoding="utf-8"?>
