@@ -22,6 +22,8 @@ The release workflow (`.github/workflows/release.yml`) triggers on **every push 
 
 To release, bump `VERSION` (e.g. `2.0.1`); MARKETING_VERSION is read from it by the Tuist manifest. If the tag `v<VERSION>` already exists, the workflow skips the release.
 
+When the GitHub Mac runners are stuck, release from this Mac: `scripts/release.sh` on the pushed release branch, then `scripts/release.sh --publish`, then merge. Merging first would let the workflow release the same version too.
+
 ## Sparkle updates
 
 The app updates itself with Sparkle 2. The feed is `releases/latest/download/appcast.xml`: the release workflow signs the zip with the `SPARKLE_PRIVATE_KEY` secret and attaches a one-item `appcast.xml` to every release. The public half is `SUPublicEDKey` in `macos/Project.swift`. The key pair was made once with Sparkle's `generate_keys`. If the private key is lost, installed copies can't take updates anymore, so it's also kept in 1Password. Without the secret, the workflow skips the appcast. `SPARKLE_VERSION` in the workflow should match the SPM version in the manifest.
