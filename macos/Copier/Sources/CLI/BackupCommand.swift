@@ -356,7 +356,7 @@ extension CommandLineTool {
 
     /// `*.MOV`, `IMG_01*` or `DCIM/100CANON/*`: against the name or the path on the card.
     static func matches(_ file: MediaFile, _ pattern: String) -> Bool {
-        [file.url.lastPathComponent, file.relativePath].contains { fnmatch(pattern, $0, FNM_CASEFOLD) == 0 }
+        [file.url.lastPathComponent, file.relativePath].contains { (path: String) in fnmatch(pattern, path, FNM_CASEFOLD) == 0 }
     }
 
     // MARK: Which folders
