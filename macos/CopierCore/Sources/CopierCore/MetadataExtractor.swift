@@ -16,8 +16,9 @@ public struct FileMetadata: Sendable, Hashable {
 
 /// Reads capture date and camera model.
 ///
-/// Stills and RAW (including RAF and CR3) go through ImageIO; ISOBMFF video goes
-/// through ``ISOBMFFParser``. The file's modification date is the fallback capture date.
+/// Stills and RAW are read from their first bytes, see ``ExifHeader``, or through ImageIO
+/// when that finds nothing; ISOBMFF video goes through ``ISOBMFFParser``. The file's
+/// modification date is the fallback capture date.
 public enum MetadataExtractor {
     /// How many files are read in parallel during ``enrich(_:progress:)``.
     public static let concurrency = 8
@@ -38,13 +39,22 @@ public enum MetadataExtractor {
                 result = FileMetadata(captureDate: date, camera: cleanCameraName(model))
             }
         } else if MediaExtensions.stillMetadata.contains(ext) {
-            result = imageIOMetadata(url: url) ?? FileMetadata()
+            result = headerMetadata(url: url) ?? imageIOMetadata(url: url) ?? FileMetadata()
         }
 
         if result.captureDate == nil {
             result.captureDate = modificationDate(of: url)
         }
         return result
+    }
+
+    /// The fast way: only the start of the file. `nil` when a value is missing there.
+    static func headerMetadata(url: URL) -> FileMetadata? {
+        guard let header = ExifHeader.read(url: url),
+              let date = DateParsing.parseExif(header.dateTimeOriginal),
+              let camera = cleanCameraName(header.model)
+        else { return nil }
+        return FileMetadata(captureDate: date, camera: camera)
     }
 
     /// Read TIFF `Model` and EXIF `DateTimeOriginal` via ImageIO. Returns `nil` when
@@ -172,12 +182,40 @@ public enum MetadataExtractor {
 public enum DateParsing {
     /// EXIF `DateTimeOriginal`: `2026:09:18 14:03:11`, interpreted in the local time zone.
     public static func parseExif(_ value: String) -> Date? {
+        if let date = parsePlainExif(value) { return date }
         let normalized = value.replacingOccurrences(
             of: "^(\\d{4}):(\\d{2}):(\\d{2})",
             with: "$1-$2-$3",
             options: .regularExpression
         )
         return parseFlexible(normalized)
+    }
+
+    /// Exactly `yyyy:MM:dd HH:mm:ss`, without the date formatters: setting those up for
+    /// every photo takes longer than reading it.
+    private static func parsePlainExif(_ value: String) -> Date? {
+        let digits = Array(value.utf8)
+        guard digits.count == 19, digits[4] == 0x3A, digits[7] == 0x3A, digits[10] == 0x20,
+              digits[13] == 0x3A, digits[16] == 0x3A
+        else { return nil }
+        func number(_ range: Range<Int>) -> Int? {
+            var result = 0
+            for digit in digits[range] {
+                guard (0x30...0x39).contains(digit) else { return nil }
+                result = result * 10 + Int(digit - 0x30)
+            }
+            return result
+        }
+        // A camera without a set clock may write blanks.
+        guard let year = number(0..<4), let month = number(5..<7), let day = number(8..<10),
+              let hour = number(11..<13), let minute = number(14..<16), let second = number(17..<19)
+        else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone.current
+        let parts = DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
+        // The calendar would turn February 30 into March 2.
+        guard parts.isValidDate(in: calendar) else { return nil }
+        return calendar.date(from: parts)
     }
 
     /// Accepts ISO 8601 (with or without zone/fractional seconds) and the

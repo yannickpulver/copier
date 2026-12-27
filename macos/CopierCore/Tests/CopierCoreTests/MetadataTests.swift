@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Testing
 @testable import CopierCore
 
@@ -184,6 +185,13 @@ struct DateParsingTests {
         #expect(components.hour == 14)
     }
 
+    @Test("EXIF dates that do not exist yield nil", arguments: [
+        "0000:00:00 00:00:00", "2026:02:30 10:00:00", "2026:13:01 10:00:00", "    :  :     :  :  ",
+    ])
+    func invalidExif(value: String) {
+        #expect(DateParsing.parseExif(value) == nil)
+    }
+
     @Test("ISO 8601 with zone")
     func iso() {
         #expect(DateParsing.parseFlexible("2026-09-18T10:11:12Z") == Date(timeIntervalSince1970: 1_789_726_272))
@@ -193,5 +201,137 @@ struct DateParsingTests {
     func garbage() {
         #expect(DateParsing.parseFlexible("not a date") == nil)
         #expect(DateParsing.parseFlexible("") == nil)
+    }
+}
+
+/// Builds photo headers with a model and a capture date.
+private enum PhotoBuilder {
+    /// A TIFF block. Each entry is a tag with its text; `exif` goes into its own directory.
+    static func tiff(_ main: [(Int, String)], exif: [(Int, String)] = [], littleEndian: Bool = true) -> Data {
+        func number(_ value: Int, _ count: Int) -> Data {
+            let bytes = (0..<count).map { UInt8(value >> (8 * $0) & 0xFF) }
+            return Data(littleEndian ? bytes : bytes.reversed())
+        }
+        func directory(_ entries: [(Int, String)], at start: Int, exifAt: Int?) -> Data {
+            let count = entries.count + (exifAt == nil ? 0 : 1)
+            var table = number(count, 2)
+            var texts = Data()
+            let textStart = start + 2 + count * 12 + 4
+            for (tag, value) in entries {
+                let text = Data(value.utf8) + [0]
+                table += number(tag, 2) + number(2, 2) + number(text.count, 4)
+                if text.count <= 4 {
+                    table += text + Data(count: 4 - text.count)
+                } else {
+                    table += number(textStart + texts.count, 4)
+                    texts += text
+                }
+            }
+            if let exifAt { table += number(0x8769, 2) + number(4, 2) + number(1, 4) + number(exifAt, 4) }
+            return table + number(0, 4) + texts
+        }
+        let magic = Data(littleEndian ? "II".utf8 : "MM".utf8) + number(42, 2) + number(8, 4)
+        guard !exif.isEmpty else { return magic + directory(main, at: 8, exifAt: nil) }
+        let exifAt = 8 + directory(main, at: 8, exifAt: 0).count
+        return magic + directory(main, at: 8, exifAt: exifAt) + directory(exif, at: exifAt, exifAt: nil)
+    }
+
+    static func jpeg(_ tiff: Data, before: Data = Data()) -> Data {
+        let payload = Data("Exif\0\0".utf8) + tiff
+        return Data([0xFF, 0xD8]) + before + Data([0xFF, 0xE1]) + AtomBuilder.be16(payload.count + 2) + payload
+    }
+
+    static func segment(_ marker: UInt8, _ payload: Data) -> Data {
+        Data([0xFF, marker]) + AtomBuilder.be16(payload.count + 2) + payload
+    }
+}
+
+@Suite("EXIF header")
+struct ExifHeaderTests {
+    private let model = (0x0110, "X-T5")
+    private let date = (0x9003, "2026:09:18 14:03:11")
+    private let expected = ExifHeader(model: "X-T5", dateTimeOriginal: "2026:09:18 14:03:11")
+
+    private func parse(_ data: Data) -> ExifHeader? { ExifHeader.parse([UInt8](data)) }
+
+    @Test("reads JPEG and TIFF-based RAW in both byte orders", arguments: [true, false])
+    func jpegAndTIFF(littleEndian: Bool) {
+        let tiff = PhotoBuilder.tiff([model], exif: [date], littleEndian: littleEndian)
+        #expect(parse(tiff) == expected)
+        #expect(parse(PhotoBuilder.jpeg(tiff)) == expected)
+        // JFIF and XMP segments may come first.
+        let before = PhotoBuilder.segment(0xE0, Data("JFIF\0".utf8)) + PhotoBuilder.segment(0xE1, Data("http://ns.adobe.com/xap".utf8))
+        #expect(parse(PhotoBuilder.jpeg(tiff, before: before)) == expected)
+    }
+
+    @Test("reads short text that is stored in the tag itself")
+    func inlineText() {
+        #expect(parse(PhotoBuilder.tiff([(0x0110, "R5")], exif: [date]))?.model == "R5")
+    }
+
+    @Test("reads the preview of a Fuji RAF")
+    func raf() {
+        var file = Data("FUJIFILMCCD-RAW ".utf8)
+        file += Data(count: 84 - file.count) + AtomBuilder.be32(148) + Data(count: 60)
+        #expect(parse(file + PhotoBuilder.jpeg(PhotoBuilder.tiff([model], exif: [date]))) == expected)
+    }
+
+    @Test("reads the CMT blocks of a Canon CR3")
+    func cr3() {
+        let blocks = AtomBuilder.box("CMT1", PhotoBuilder.tiff([model])) + AtomBuilder.box("CMT2", PhotoBuilder.tiff([date]))
+        let file = AtomBuilder.box("ftyp", Data("crx isom".utf8))
+            + AtomBuilder.box("moov", AtomBuilder.box("uuid", Data(count: 16) + blocks))
+        #expect(parse(file) == expected)
+    }
+
+    @Test("a missing value, another format or a cut-off file yields nil, at any length")
+    func incomplete() {
+        #expect(parse(PhotoBuilder.jpeg(PhotoBuilder.tiff([model]))) == nil)
+        #expect(parse(PhotoBuilder.jpeg(PhotoBuilder.tiff([(0x010F, "Fuji")], exif: [date]))) == nil)
+        #expect(parse(Data("not a photo".utf8)) == nil)
+        let file = PhotoBuilder.jpeg(PhotoBuilder.tiff([model], exif: [date]))
+        for length in 0..<file.count - 1 { #expect(parse(file.prefix(length)) == nil) }
+    }
+
+    @Test("random damage never crashes the parser")
+    func damaged() {
+        var random = SystemRandomNumberGenerator()
+        let tiff = PhotoBuilder.tiff([model], exif: [date])
+        let cr3 = AtomBuilder.box("ftyp", Data("crx isom".utf8))
+            + AtomBuilder.box("moov", AtomBuilder.box("uuid", Data(count: 16) + AtomBuilder.box("CMT1", tiff)))
+        for original in [[UInt8](tiff), [UInt8](PhotoBuilder.jpeg(tiff)), [UInt8](cr3)] {
+            for _ in 0..<2_000 {
+                var bytes = original
+                for _ in 0..<3 { bytes[Int.random(in: 0..<bytes.count, using: &random)] = UInt8.random(in: 0...255, using: &random) }
+                _ = ExifHeader.parse(bytes)
+            }
+        }
+    }
+
+    @Test("reads a DNG whose date lies far behind the start")
+    func dng() throws {
+        let directory = try TempDirectory()
+        let url = directory.url.appendingPathComponent("a.dng")
+        // A long text in the main directory pushes the EXIF directory back.
+        let filler = (0x010E, String(repeating: "x", count: 100_000))
+        try PhotoBuilder.tiff([filler, model], exif: [date]).write(to: url)
+        #expect(ExifHeader.read(url: url) == expected)
+    }
+
+    @Test("a photo without a camera model still gets its date through ImageIO")
+    func fallback() throws {
+        let directory = try TempDirectory()
+        let url = directory.url.appendingPathComponent("a.jpg")
+        let context = try #require(CGContext(
+            data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+        let properties = [kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: date.1]]
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), properties as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+
+        #expect(ExifHeader.read(url: url) == nil)
+        #expect(MetadataExtractor.extract(from: url) == FileMetadata(captureDate: DateParsing.parseExif(date.1)))
     }
 }
