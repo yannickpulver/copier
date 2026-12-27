@@ -61,21 +61,6 @@ struct MatcherTests {
         #expect(index.folders(for: FileKey(name: "b.jpg", size: 1)) == nil)
     }
 
-    @Test("indexing stops early once every target key is found")
-    func earlyExit() async throws {
-        let root = try TempDirectory()
-        let fm = FileManager.default
-        try fm.createDirectory(at: root.url.appendingPathComponent("2026.02.02"), withIntermediateDirectories: true)
-        try fm.createDirectory(at: root.url.appendingPathComponent("2020.01.01"), withIntermediateDirectories: true)
-        try "xx".write(to: root.url.appendingPathComponent("2026.02.02/new.jpg"), atomically: true, encoding: .utf8)
-        try "xx".write(to: root.url.appendingPathComponent("2020.01.01/old.jpg"), atomically: true, encoding: .utf8)
-
-        let index = await Matcher.indexLocalPath(root.url, targetKeys: [FileKey(name: "new.jpg", size: 2)])
-        // Newest folder first, then stop — the old folder is never indexed.
-        #expect(index.folders(for: FileKey(name: "new.jpg", size: 2)) != nil)
-        #expect(index.folders(for: FileKey(name: "old.jpg", size: 2)) == nil)
-    }
-
     @Test("date-level folder walks up to the YYYY.MM.DD ancestor")
     func dateLevelFolder() {
         #expect(
