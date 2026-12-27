@@ -105,25 +105,6 @@ struct SynologyClientTests {
         #expect(transport.requestedFolders == ["/photo@0", "/photo@2"])
     }
 
-    @Test("walks subfolders newest first and stops once every key is found")
-    func earlyExit() async throws {
-        let transport = CannedTransport(responses: [
-            "/photo": [CannedTransport.page(
-                files: [("2020.01.01", 0, true), ("2026.09.18", 0, true)],
-                folder: "/photo"
-            )],
-            "/photo/2026.09.18": [CannedTransport.page(files: [("new.jpg", 10, false)], folder: "/photo/2026.09.18")],
-            "/photo/2020.01.01": [CannedTransport.page(files: [("old.jpg", 10, false)], folder: "/photo/2020.01.01")],
-        ])
-        let client = SynologyClient(config: config, transport: transport, pageSize: 5000)
-        try await client.login()
-        let index = try await client.index(folders: ["/photo"], targetKeys: [FileKey(name: "new.jpg", size: 10)])
-
-        #expect(index.folders(for: FileKey(name: "new.jpg", size: 10)) != nil)
-        #expect(index.folders(for: FileKey(name: "old.jpg", size: 10)) == nil)
-        #expect(transport.requestedFolders == ["/photo@0", "/photo/2026.09.18@0"])
-    }
-
     @Test("a folder that errors out is skipped, the walk continues")
     func skipsFailingFolder() async throws {
         let transport = CannedTransport(responses: [
@@ -137,7 +118,29 @@ struct SynologyClientTests {
         #expect(index.folders(for: FileKey(name: "a.jpg", size: 1))?.first?.path == "/photo/zz")
     }
 
-    @Test("an unchanged folder is not listed again, only its subfolders are fetched")
+    @Test("an unchanged folder with subfolders only fetches those")
+    func cachedParent() async throws {
+        let directory = try TempDirectory()
+        let cacheFile = directory.url.appendingPathComponent("cache.json")
+        let transport = CannedTransport(responses: [
+            "/photo": [CannedTransport.page(files: [("2026.09.18", 0, true)], folder: "/photo", mtime: 100)],
+            "/photo/2026.09.18": [CannedTransport.page(files: [("Sony", 0, true)], folder: "/photo/2026.09.18", mtime: 100)],
+            "/photo/2026.09.18/Sony": [CannedTransport.page(files: [("a.jpg", 1, false)], folder: "/photo/2026.09.18/Sony", mtime: 100)],
+        ])
+        let client = SynologyClient(config: config, transport: transport)
+        try await client.login()
+
+        _ = try await client.index(folders: ["/photo"], cacheFile: cacheFile)
+        let index = try await client.index(folders: ["/photo"], cacheFile: cacheFile)
+
+        #expect(index.count == 1)
+        #expect(transport.requestedFolders == [
+            "/photo@0", "/photo/2026.09.18@0", "/photo/2026.09.18/Sony@0",
+            "/photo@0", "/photo/2026.09.18@0[dirs]",
+        ])
+    }
+
+    @Test("an unchanged folder without subfolders is not requested again")
     func cachedFolder() async throws {
         let directory = try TempDirectory()
         let cacheFile = directory.url.appendingPathComponent("cache.json")
@@ -155,7 +158,7 @@ struct SynologyClientTests {
         #expect(index.folders(for: FileKey(name: "a.jpg", size: 1))?.first?.path == "/photo/2026.09.18")
         #expect(transport.requestedFolders == [
             "/photo@0", "/photo/2026.09.18@0",
-            "/photo@0", "/photo/2026.09.18@0[dirs]",
+            "/photo@0",
         ])
     }
 }

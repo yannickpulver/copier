@@ -15,17 +15,6 @@ public struct LocationIndex: Sendable, Hashable {
     }
 
     public func folders(for key: FileKey) -> [URL]? { entries[key] }
-
-    /// Merge several indexes into one.
-    public static func merged(_ indexes: [LocationIndex]) -> LocationIndex {
-        var merged = LocationIndex()
-        for index in indexes {
-            for (key, folders) in index.entries {
-                merged.entries[key, default: []].append(contentsOf: folders)
-            }
-        }
-        return merged
-    }
 }
 
 /// An index together with the name of the source it came from.
@@ -142,17 +131,14 @@ public enum Matcher {
         files: [MediaFile],
         sources: [SourceIndex]
     ) -> MatchResult {
-        let merged = LocationIndex.merged(sources.map(\.index))
-
-        var folderToSource: [URL: String] = [:]
-        for source in sources {
-            for (_, folders) in source.index.entries {
-                for folder in folders {
-                    if folderToSource[folder] == nil { folderToSource[folder] = source.name }
-                    let top = dateLevelFolder(folder)
-                    if folderToSource[top] == nil { folderToSource[top] = source.name }
-                }
-            }
+        // Only the card's files are looked up: an index holds 100,000 files and more.
+        // Resolving a folder is slow, and many files share one.
+        var dateFolders: [URL: URL] = [:]
+        func dateFolder(_ folder: URL) -> URL {
+            if let known = dateFolders[folder] { return known }
+            let top = dateLevelFolder(folder)
+            dateFolders[folder] = top
+            return top
         }
 
         var backedUp: [MediaFile] = []
@@ -160,23 +146,23 @@ public enum Matcher {
         var info: [URL: (count: Int, source: String, newest: Date?)] = [:]
 
         for file in files {
-            guard let folders = merged.folders(for: FileKey(file)) else {
+            let key = FileKey(file)
+            let copies = sources.flatMap { source in
+                (source.index.folders(for: key) ?? []).map { (folder: $0, source: source.name) }
+            }
+            guard !copies.isEmpty else {
                 missing.append(file)
                 continue
             }
             backedUp.append(file)
-            for folder in folders {
-                let top = dateLevelFolder(folder)
+            for (folder, source) in copies {
+                let top = dateFolder(folder)
                 if var existing = info[top] {
                     existing.count += 1
                     existing.newest = newer(existing.newest, file.modificationDate)
                     info[top] = existing
                 } else {
-                    info[top] = (
-                        1,
-                        folderToSource[folder] ?? folderToSource[top] ?? "Unknown",
-                        file.modificationDate
-                    )
+                    info[top] = (1, source, file.modificationDate)
                 }
             }
         }

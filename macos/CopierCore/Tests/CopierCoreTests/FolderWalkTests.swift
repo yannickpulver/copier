@@ -40,6 +40,40 @@ final class FakeBrowser: FolderBrowser, @unchecked Sendable {
     }
 }
 
+/// Thirty dated folders with one photo each. Records how many are read at the same time.
+private actor SlowBrowser: FolderBrowser {
+    /// Folders older than this one never finish on their own.
+    private let slowBefore: String
+    private var running = 0
+    private(set) var mostRunning = 0
+    private(set) var failuresLeft: Int
+
+    init(slowBefore: String = "", failures: Int = 0) {
+        self.slowBefore = slowBefore
+        self.failuresLeft = failures
+    }
+
+    static let days = (1...30).map { String(format: "/nas/2026.01.%02d", $0) }
+
+    func list(_ folder: String) async throws -> FolderListing {
+        if folder == "/nas" {
+            return FolderListing(files: [], subfolders: Self.days.map { Subfolder(path: $0, modified: nil) })
+        }
+        running += 1
+        mostRunning = max(mostRunning, running)
+        defer { running -= 1 }
+        try await Task.sleep(for: folder < slowBefore ? .seconds(600) : .milliseconds(20))
+        if failuresLeft > 0 {
+            failuresLeft -= 1
+            throw BackupError.cancelled
+        }
+        let day = (folder as NSString).lastPathComponent
+        return FolderListing(files: [FileKey(name: day, size: 1), FileKey(name: "copy.jpg", size: 1)], subfolders: [])
+    }
+
+    func subfolders(of folder: String, cached: [String]) async throws -> [Subfolder] { [] }
+}
+
 @Suite("FolderWalk")
 struct FolderWalkTests {
     private let day1 = Date(timeIntervalSince1970: 1_000)
@@ -53,6 +87,37 @@ struct FolderWalkTests {
             "/nas/2026.01.01": .init(modified: day1, files: [a]),
             "/nas/2026.01.01/Sony": .init(modified: day1, files: [b]),
         ])
+    }
+
+    @Test("folders are read in parallel, up to the limit, and copies are listed newest first")
+    func parallel() async throws {
+        let browser = SlowBrowser()
+        let index = try await FolderWalk.index(roots: ["/nas"], browser: browser)
+        #expect(index.count == 31)
+        #expect(await browser.mostRunning == FolderWalk.concurrency)
+        #expect(index.folders(for: FileKey(name: "copy.jpg", size: 1))?.map(\.path) == SlowBrowser.days.reversed())
+    }
+
+    @Test("the newest folders come first, and the walk stops once every key is found", .timeLimit(.minutes(1)))
+    func earlyStop() async throws {
+        let newest = SlowBrowser.days.last!
+        let target = FileKey(name: (newest as NSString).lastPathComponent, size: 1)
+        let index = try await FolderWalk.index(roots: ["/nas"], browser: SlowBrowser(slowBefore: newest), targetKeys: [target])
+        #expect(index.folders(for: target)?.map(\.path) == [newest])
+    }
+
+    @Test("a cancelled walk throws instead of returning half an index", .timeLimit(.minutes(1)))
+    func cancelled() async throws {
+        let walk = Task { try await FolderWalk.index(roots: ["/nas"], browser: SlowBrowser(slowBefore: "/z")) }
+        try await Task.sleep(for: .milliseconds(50))
+        walk.cancel()
+        await #expect(throws: BackupError.self) { try await walk.value }
+    }
+
+    @Test("a folder that fails once is read again")
+    func retry() async throws {
+        let index = try await FolderWalk.index(roots: ["/nas"], browser: SlowBrowser(failures: 1))
+        #expect(index.count == 31)
     }
 
     @Test("a second walk takes unchanged folders from the cache")
