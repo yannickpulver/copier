@@ -247,6 +247,8 @@ extension FolderSync {
     /// Walk a NAS folder through `browser` instead of its mount. Unchanged folders come
     /// from `cacheFile`. The files keep their mount URLs under `localRoot`, so tags and
     /// copies still go through the mount.
+    /// - Throws: ``BackupError/sourceUnavailable(name:reason:)`` when a folder can't be read:
+    ///   its files would look missing and be copied again.
     public static func walk(
         nasRoot: String,
         localRoot: URL,
@@ -256,6 +258,9 @@ extension FolderSync {
     ) async throws -> [SyncFile] {
         let root = SyncTarget.trimTrailingSlashes(nasRoot)
         let index = try await FolderWalk.index(roots: [root], browser: browser, cacheFile: cacheFile, progress: progress)
+        if let unread = index.unreadFolders.first {
+            throw BackupError.sourceUnavailable(name: root, reason: "\(unread) could not be read")
+        }
         var files: [SyncFile] = []
         for (key, folders) in index.entries where isWalked(key.name) {
             for folder in folders {

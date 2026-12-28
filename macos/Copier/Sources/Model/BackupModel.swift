@@ -836,6 +836,19 @@ final class BackupModel {
         }
     }
 
+    /// `2 folders on NAS could not be read, e.g. Moon + Drone.` per check location with such folders.
+    var unreadNotes: [String] {
+        (scan?.sources ?? []).compactMap { source in
+            guard let first = source.index.unreadFolders.first else { return nil }
+            let count = source.index.unreadFolders.count
+            let place = locations.first { $0.sourceName == source.name }?.shortName ?? source.name
+            let name = (first as NSString).lastPathComponent
+            return count == 1
+                ? "\(name) on \(place) could not be read."
+                : "\(count) folders on \(place) could not be read, e.g. \(name)."
+        }
+    }
+
     private func scanFinished(_ result: ScanResult, destinations: [BackupDestination]) {
         scan = result
         failedSources = result.sources.filter { !$0.succeeded }

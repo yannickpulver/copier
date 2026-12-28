@@ -111,6 +111,7 @@ public enum FolderWalk {
         var remaining = targetKeys
         var stoppedEarly = false
         var skipped: Set<String> = []
+        var unread: [String] = []
 
         try await withThrowingTaskGroup(of: (Subfolder, FolderListing?).self) { group in
             var stack = roots.reversed().map { Subfolder(path: $0, modified: nil) }
@@ -126,7 +127,10 @@ public enum FolderWalk {
                 guard let (folder, listing) = try await group.next() else { break }
                 running -= 1
                 // A folder that can't be read is skipped and never cached, so it is retried next time.
-                guard let listing else { continue }
+                guard let listing else {
+                    unread.append(folder.path)
+                    continue
+                }
 
                 if let modified = folder.modified {
                     visited.folders[folder.path] = CachedFolder(
@@ -169,7 +173,10 @@ public enum FolderWalk {
             }
             if cache != cached { try? cache.save(to: cacheFile) }
         }
-        return index(of: found, roots: roots)
+        var index = index(of: found, roots: roots)
+        // With every file found, the rest does not matter.
+        if !stoppedEarly { index.unreadFolders = unread.map(FolderSync.mountName).sorted() }
+        return index
     }
 
     /// The content of one folder, from the cache when its date did not change.
@@ -197,13 +204,14 @@ public enum FolderWalk {
     }
 
     /// Folders finish in any order, so the index is built afterwards, newest folder first:
-    /// a file with several copies always reports the same one first.
+    /// a file with several copies always reports the same one first. Folders are named as
+    /// the Mac shows them, see ``FolderSync/mountName(_:)``.
     private static func index(of found: [String: FolderListing], roots: [String]) -> LocationIndex {
         var index = LocationIndex()
         var stack = Array(roots.reversed())
         while let path = stack.popLast() {
             guard let listing = found[path] else { continue }
-            let url = URL(fileURLWithPath: path, isDirectory: true)
+            let url = URL(fileURLWithPath: FolderSync.mountName(path), isDirectory: true)
             for key in listing.files { index.add(key, folder: url) }
             stack.append(contentsOf: listing.subfolders.map(\.path))
         }

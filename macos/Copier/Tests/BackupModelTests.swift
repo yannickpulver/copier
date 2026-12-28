@@ -111,6 +111,7 @@ private struct Holding: BackupIndexSource {
     let kind = SourceKind.local
     let isFallbackOnly = false
     let files: [(name: String, size: Int64, folder: String)]
+    var unread: [String] = []
 
     func index(
         targetKeys: Set<FileKey>,
@@ -119,6 +120,7 @@ private struct Holding: BackupIndexSource {
     ) async throws -> LocationIndex {
         var index = LocationIndex()
         for file in files { index.add(FileKey(name: file.name, size: file.size), folder: URL(fileURLWithPath: file.folder)) }
+        index.unreadFolders = unread
         return index
     }
 }
@@ -939,6 +941,20 @@ struct BackupModelTests {
         #expect(model.isSplit(day) == false)
         #expect(model.plan.folders.map(\.url.lastPathComponent) == ["2026.09.18 - Wedding"])
         #expect(model.plan.fileCount == 4)
+    }
+
+    @Test("folders that could not be read are reported, their photos look new")
+    func unreadFoldersAreReported() async throws {
+        let fixture = try Fixture(days: Self.twoDays)
+        defer { fixture.remove() }
+        let model = makeModel(fixture, sources: [Holding(files: [], unread: ["/photo/Moon + Drone", "/photo/Trip"])])
+        #expect(model.unreadNotes.isEmpty)
+        await model.refreshCards()
+        model.startScan()
+        try await wait(for: model, until: isReview)
+
+        #expect(model.failedSources.isEmpty)
+        #expect(model.unreadNotes == ["2 folders on Fake NAS could not be read, e.g. Moon + Drone."])
     }
 
     @Test("a check path that is not mounted is reported instead of silently skipped")

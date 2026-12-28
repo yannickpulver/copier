@@ -117,21 +117,14 @@ public actor SynologyClient {
     /// The NAS's shared folders, e.g. `["/photo", "/video"]`.
     /// Used by Settings to offer them instead of making the user type paths.
     public func listShares() async throws -> [String] {
-        var components = URLComponents(
-            url: baseURL.appendingPathComponent("webapi/entry.cgi"),
-            resolvingAgainstBaseURL: false
-        )!
-        components.queryItems = [
-            URLQueryItem(name: "api", value: "SYNO.FileStation.List"),
-            URLQueryItem(name: "version", value: "2"),
-            URLQueryItem(name: "method", value: "list_share"),
-            URLQueryItem(name: "limit", value: String(pageSize)),
-            URLQueryItem(name: "offset", value: "0"),
-            URLQueryItem(name: "_sid", value: sessionID ?? ""),
-        ]
-        guard let url = components.url else { return [] }
-
-        let response = try await perform(URLRequest(url: url))
+        let response = try await perform(get("entry.cgi", [
+            "api": "SYNO.FileStation.List",
+            "version": "2",
+            "method": "list_share",
+            "limit": String(pageSize),
+            "offset": "0",
+            "_sid": sessionID ?? "",
+        ]))
         guard response.success, let raw = response.data?["shares"] as? [[String: Any]] else { return [] }
         return raw.compactMap { entry in
             (entry["path"] as? String) ?? (entry["name"] as? String).map { "/\($0)" }
@@ -141,17 +134,13 @@ public actor SynologyClient {
     /// Log out and drop the session id. Failures are ignored.
     public func logout() async {
         guard let sid = sessionID else { return }
-        var components = URLComponents(url: baseURL.appendingPathComponent("webapi/auth.cgi"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [
-            URLQueryItem(name: "api", value: "SYNO.API.Auth"),
-            URLQueryItem(name: "version", value: "6"),
-            URLQueryItem(name: "method", value: "logout"),
-            URLQueryItem(name: "session", value: "FileStation"),
-            URLQueryItem(name: "_sid", value: sid),
-        ]
-        if let url = components.url {
-            _ = try? await perform(URLRequest(url: url))
-        }
+        _ = try? await perform(get("auth.cgi", [
+            "api": "SYNO.API.Auth",
+            "version": "6",
+            "method": "logout",
+            "session": "FileStation",
+            "_sid": sid,
+        ]))
         sessionID = nil
     }
 
@@ -180,23 +169,16 @@ public actor SynologyClient {
     /// The subfolders of one folder, e.g. `listFolders(in: "/photo")` → `["/photo/2026", …]`.
     /// Used by the Settings folder browser, so a subfolder can be picked without typing.
     public func listFolders(in path: String) async throws -> [String] {
-        var components = URLComponents(
-            url: baseURL.appendingPathComponent("webapi/entry.cgi"),
-            resolvingAgainstBaseURL: false
-        )!
-        components.queryItems = [
-            URLQueryItem(name: "api", value: "SYNO.FileStation.List"),
-            URLQueryItem(name: "version", value: "2"),
-            URLQueryItem(name: "method", value: "list"),
-            URLQueryItem(name: "folder_path", value: path),
-            URLQueryItem(name: "filetype", value: "dir"),
-            URLQueryItem(name: "limit", value: String(pageSize)),
-            URLQueryItem(name: "offset", value: "0"),
-            URLQueryItem(name: "_sid", value: sessionID ?? ""),
-        ]
-        guard let url = components.url else { return [] }
-
-        let response = try await perform(URLRequest(url: url))
+        let response = try await perform(get("entry.cgi", [
+            "api": "SYNO.FileStation.List",
+            "version": "2",
+            "method": "list",
+            "folder_path": path,
+            "filetype": "dir",
+            "limit": String(pageSize),
+            "offset": "0",
+            "_sid": sessionID ?? "",
+        ]))
         guard response.success, let raw = response.data?["files"] as? [[String: Any]] else {
             throw BackupError.nasUnreachable(host: config.host, reason: "could not list \(path)")
         }
@@ -218,23 +200,19 @@ public actor SynologyClient {
         var entries: [[String: Any]] = []
         var offset = 0
         while true {
-            var components = URLComponents(url: baseURL.appendingPathComponent("webapi/entry.cgi"), resolvingAgainstBaseURL: false)!
-            components.queryItems = [
-                URLQueryItem(name: "api", value: "SYNO.FileStation.List"),
-                URLQueryItem(name: "version", value: "2"),
-                URLQueryItem(name: "method", value: "list"),
-                URLQueryItem(name: "folder_path", value: folder),
-                URLQueryItem(name: "additional", value: "[\"size\",\"time\"]"),
-                URLQueryItem(name: "limit", value: String(pageSize)),
-                URLQueryItem(name: "offset", value: String(offset)),
-                URLQueryItem(name: "_sid", value: sessionID ?? ""),
+            var fields = [
+                "api": "SYNO.FileStation.List",
+                "version": "2",
+                "method": "list",
+                "folder_path": folder,
+                "additional": "[\"size\",\"time\"]",
+                "limit": String(pageSize),
+                "offset": String(offset),
+                "_sid": sessionID ?? "",
             ]
-            if dirsOnly {
-                components.queryItems?.append(URLQueryItem(name: "filetype", value: "dir"))
-            }
-            guard let url = components.url else { break }
+            if dirsOnly { fields["filetype"] = "dir" }
 
-            let response = try await perform(URLRequest(url: url))
+            let response = try await perform(get("entry.cgi", fields))
             guard response.success, let page = response.data?["files"] as? [[String: Any]] else {
                 throw BackupError.nasUnreachable(host: config.host, reason: "could not list \(folder)")
             }
@@ -259,6 +237,12 @@ public actor SynologyClient {
         var errorCode: Int?
     }
 
+    private func get(_ script: String, _ fields: [String: String]) -> URLRequest {
+        var components = URLComponents(url: baseURL.appendingPathComponent("webapi/\(script)"), resolvingAgainstBaseURL: false)!
+        components.percentEncodedQuery = Self.formEncoded(fields)
+        return URLRequest(url: components.url!)
+    }
+
     private func perform(_ request: URLRequest) async throws -> SynologyResponse {
         let data: Data
         do {
@@ -276,12 +260,13 @@ public actor SynologyClient {
         )
     }
 
-    /// `application/x-www-form-urlencoded` body.
+    static func formBody(_ fields: [String: String]) -> Data { Data(formEncoded(fields).utf8) }
+
+    /// `application/x-www-form-urlencoded`, for a body or a query.
     ///
-    /// Every field is percent-encoded against an unreserved set, because
-    /// `URLComponents` leaves `+`, `&` and `=` untouched — a password containing any
-    /// of them would be cut in half by the NAS.
-    static func formBody(_ fields: [String: String]) -> Data {
+    /// Every field is percent-encoded against an unreserved set. `URLQueryItem` leaves `+`
+    /// as it is and the NAS reads it as a space, so a folder like `Moon + Drone` was not found.
+    static func formEncoded(_ fields: [String: String]) -> String {
         let unreserved = CharacterSet(
             charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
         )
@@ -291,7 +276,7 @@ public actor SynologyClient {
             let value = raw.addingPercentEncoding(withAllowedCharacters: unreserved) ?? raw
             return "\(name)=\(value)"
         }
-        return Data(pairs.joined(separator: "&").utf8)
+        return pairs.joined(separator: "&")
     }
 }
 
