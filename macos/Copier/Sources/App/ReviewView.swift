@@ -60,7 +60,8 @@ struct ReviewView: View {
     }
 
     @ViewBuilder private var banners: some View {
-        if model.finishedCopy != nil || !model.failedSources.isEmpty || model.locations.isEmpty || !model.missedDestinations.isEmpty {
+        if model.finishedCopy != nil || !model.failedSources.isEmpty || !model.unreadNotes.isEmpty || model.locations.isEmpty
+            || !model.missedDestinations.isEmpty {
             VStack(spacing: 8) {
                 if let copy = model.finishedCopy {
                     InlineBanner(
@@ -76,6 +77,13 @@ struct ReviewView: View {
                     InlineBanner(
                         kind: .warning,
                         message: "\(problem(source)). Photos stored there look new.",
+                        actions: [.init(title: "Retry") { model.startScan() }]
+                    )
+                }
+                ForEach(model.unreadNotes, id: \.self) { note in
+                    InlineBanner(
+                        kind: .warning,
+                        message: "\(note) Photos stored there look new.",
                         actions: [.init(title: "Retry") { model.startScan() }]
                     )
                 }

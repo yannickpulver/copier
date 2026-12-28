@@ -163,11 +163,13 @@ struct FolderWalkTests {
 
         let first = try await FolderWalk.index(roots: ["/nas"], browser: browser, cacheFile: cacheFile)
         #expect(first.folders(for: b) == nil)
+        #expect(first.unreadFolders == ["/nas/2026.01.01/Sony"])
 
         browser.set("/nas/2026.01.01/Sony", .init(modified: day1, files: [b]))
         browser.resetLog()
         let second = try await FolderWalk.index(roots: ["/nas"], browser: browser, cacheFile: cacheFile)
         #expect(second.folders(for: b) != nil)
+        #expect(second.unreadFolders.isEmpty)
         #expect(browser.listed == ["/nas", "/nas/2026.01.01/Sony"])
     }
 

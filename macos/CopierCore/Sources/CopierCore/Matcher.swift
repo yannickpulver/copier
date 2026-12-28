@@ -3,6 +3,8 @@ import Foundation
 /// A file-name+size index of one location, mapping each key to the folders that hold it.
 public struct LocationIndex: Sendable, Hashable {
     public private(set) var entries: [FileKey: [URL]]
+    /// Folders that are there but could not be read. What they hold is unknown, not new.
+    public var unreadFolders: [String] = []
 
     public init(entries: [FileKey: [URL]] = [:]) {
         self.entries = entries

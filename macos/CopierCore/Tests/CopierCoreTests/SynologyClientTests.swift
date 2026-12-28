@@ -30,16 +30,29 @@ final class CannedTransport: SynologyTransport, @unchecked Sendable {
             return Data(#"{"success":true,"data":{"sid":"SID-1"}}"#.utf8)
         }
 
-        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        let folder = items.first { $0.name == "folder_path" }?.value ?? ""
-        let offset = Int(items.first { $0.name == "offset" }?.value ?? "0") ?? 0
-        let limit = Int(items.first { $0.name == "limit" }?.value ?? "0") ?? 0
-        let dirsOnly = items.contains { $0.name == "filetype" && $0.value == "dir" }
+        let items = Self.serverQuery(of: url)
+        let folder = items["folder_path"] ?? ""
+        let offset = Int(items["offset"] ?? "0") ?? 0
+        let limit = Int(items["limit"] ?? "0") ?? 0
+        let dirsOnly = items["filetype"] == "dir"
         requestedFolders.append("\(folder)@\(offset)\(dirsOnly ? "[dirs]" : "")")
 
         guard let pages = responses[folder] else { return Self.emptyPage }
         let page = offset / max(limit, 1)
         return page < pages.count ? pages[page] : Self.emptyPage
+    }
+
+    /// The query as a web server reads it, which is not how `URLComponents` does: a `+` is
+    /// a space, and `;` may separate fields like `&`.
+    private static func serverQuery(of url: URL) -> [String: String] {
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery ?? ""
+        var fields: [String: String] = [:]
+        for pair in query.split(whereSeparator: { $0 == "&" || $0 == ";" }) {
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { $0.replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? "" }
+            fields[parts[0]] = parts.count > 1 ? parts[1] : ""
+        }
+        return fields
     }
 
     static let failure = Data(#"{"success":false,"error":{"code":119}}"#.utf8)
@@ -103,6 +116,30 @@ struct SynologyClientTests {
         #expect(index.count == 3)
         #expect(index.folders(for: FileKey(name: "c.jpg", size: 30))?.first?.path == "/photo")
         #expect(transport.requestedFolders == ["/photo@0", "/photo@2"])
+    }
+
+    /// Every character a folder name can hold that means something in a URL, plus accents
+    /// both ways, an emoji, and `:` as the NAS stores it.
+    static let oddNames = [
+        "2026.10.22 - Bern Walk + Martine Denny", "C++ & more", "a;b", "a=b", "50% off", "100%25", "#1", "Who?", "a, b",
+        "Rock'n'Roll!", "(x) [y] {z}", "a@b$c", "~tilde ^ `tick`", "Märku", "Ma\u{308}rku 2", "Rabbit – Edited", "🌲",
+        "Walk w\u{F022} Steven", "two  spaces",
+    ]
+
+    @Test("a folder is found whatever its name", arguments: oddNames)
+    func oddFolderNames(name: String) async throws {
+        let folder = "/photo/\(name)"
+        let transport = CannedTransport(responses: [
+            "/photo": [CannedTransport.page(files: [(name, 0, true)], folder: "/photo")],
+            folder: [CannedTransport.page(files: [("a.jpg", 1, false)], folder: folder)],
+        ])
+        let client = SynologyClient(config: config, transport: transport)
+        try await client.login()
+
+        let index = try await client.index(folders: ["/photo"])
+        #expect(index.folders(for: FileKey(name: "a.jpg", size: 1))?.count == 1)
+        _ = try await client.listFolders(in: folder)
+        #expect(transport.requestedFolders == ["/photo@0", "\(folder)@0", "\(folder)@0[dirs]"])
     }
 
     @Test("a folder that errors out is skipped, the walk continues")

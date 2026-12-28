@@ -572,16 +572,21 @@ struct NASTargetReader: Sendable {
         return NASTargetReader(client: client, cachePrefix: "sync-synology-\(config.host)-\(config.port)-\(config.user)")
     }
 
-    /// The files under `destination`, or `nil` when it is not a folder on this NAS.
+    /// The files under `destination`, or `nil` when it is not a folder on this NAS or the
+    /// NAS can't read all of it. The mount is asked then.
     func walk(_ destination: URL) async throws -> [SyncFile]? {
         guard let nasRoot = FolderSync.nasPath(of: destination),
               await FolderSync.sameEntries(nasFolder: nasRoot, localFolder: destination, browser: client)
         else { return nil }
-        return try await FolderSync.walk(
-            nasRoot: nasRoot,
-            localRoot: destination,
-            browser: client,
-            cacheFile: FolderCache.fileURL(name: cachePrefix + nasRoot)
-        )
+        do {
+            return try await FolderSync.walk(
+                nasRoot: nasRoot,
+                localRoot: destination,
+                browser: client,
+                cacheFile: FolderCache.fileURL(name: cachePrefix + nasRoot)
+            )
+        } catch BackupError.sourceUnavailable {
+            return nil
+        }
     }
 }

@@ -90,6 +90,16 @@ struct FolderSyncNASTests {
         let files = try await FolderSync.walk(nasRoot: "/nas/Trip", localRoot: mount, browser: browser)
         #expect(files.map(\.relativePath) == ["Walk w: Steven/a:b.jpg"])
         #expect(files.map(\.name) == ["a:b.jpg"])
+        // A scan names the folder like that too, so it is recognised at the destination.
+        let index = try await FolderWalk.index(roots: ["/nas/Trip"], browser: browser)
+        #expect(index.entries.values.flatMap { $0 }.map(\.lastPathComponent) == ["Walk w: Steven"])
+
+        // A folder that can't be read must not look empty: its files would be copied again.
+        browser.set("/nas/Trip/Locked", .init(modified: day, files: [], fails: true))
+        await #expect(throws: BackupError.self) {
+            try await FolderSync.walk(nasRoot: "/nas/Trip", localRoot: mount, browser: browser)
+        }
+        browser.set("/nas/Trip/Locked", nil)
 
         let directory = try TempDirectory()
         try FileManager.default.createDirectory(

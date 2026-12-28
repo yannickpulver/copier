@@ -66,6 +66,8 @@ extension CommandLineTool {
         var backedUp: Int
         var other: Int
         var unchecked: [Unchecked]
+        /// Folders at the check locations that could not be read.
+        var unreadFolders: [String]
         var days: [DayOutput]
     }
 
@@ -113,6 +115,7 @@ extension CommandLineTool {
             backedUp: days.reduce(0) { $0 + $1.backedUp },
             other: days.reduce(0) { $0 + $1.other },
             unchecked: unchecked,
+            unreadFolders: model.scan?.sources.flatMap(\.index.unreadFolders) ?? [],
             days: days
         )
         if arguments.has("json") { return try printJSON(result) }
@@ -286,6 +289,7 @@ extension CommandLineTool {
 
         let unchecked = skipCheck ? [] : uncheckedLocations(model)
         for location in unchecked { note("warning: \(location.name) was not checked: \(location.reason)") }
+        for unread in model.unreadNotes { note("warning: \(unread) Photos stored there look new.") }
         for missed in model.missedDestinations {
             note("warning: \(missed.destination.url.path) is not connected. It has the RAWs of \(missed.days) day\(missed.days == 1 ? "" : "s").")
         }
