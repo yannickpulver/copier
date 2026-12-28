@@ -6,57 +6,46 @@ import SwiftUI
 struct ReadyView: View {
     @Bindable var model: BackupModel
     var router: AppRouter
+    /// Lets the card drop into place when the screen appears.
+    @State private var isInserted = false
+    @FocusState private var isScanFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var card: RemovableVolume? { model.selectedCard }
 
     var body: some View {
-        VStack(spacing: 24) {
-            Spacer(minLength: 0)
-
-            VStack(spacing: 10) {
-                Image(systemName: "sdcard.fill")
-                    .font(.system(size: 42, weight: .light))
-                    .foregroundStyle(.secondary)
-                Text(card?.name ?? "Card")
-                    .font(.system(size: 20, weight: .semibold))
-                if let capacity {
-                    Text(capacity)
-                        .font(Theme.body)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-            }
-
-            VStack(spacing: 8) {
-                CheckLocationsRow(model: model, router: router)
-                    .frame(maxWidth: 620)
-                if !model.disabledLocationNames.isEmpty {
-                    Text("Deselected locations are skipped.")
-                        .font(Theme.secondary)
-                        .foregroundStyle(.secondary)
-                }
-            }
+        CardStage(title: card?.name ?? "Card", subtitle: capacity) {
+            GlowingCard()
+                .offset(y: isInserted ? 0 : -70)
+                .opacity(isInserted ? 1 : 0)
+        } detail: {
+            CheckLocationsButton(model: model, router: router)
 
             HStack(spacing: 10) {
                 Button("Scan card") { model.startScan() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    .buttonStyle(.neutralProminent)
                     .keyboardShortcut(.defaultAction)
+                    // Takes the focus, or the ring would jump to the sidebar button. As the
+                    // filled default button it needs no ring of its own.
+                    .focused($isScanFocused)
+                    .focusEffectDisabled()
 
                 Menu("More") {
                     Button("Scan without duplicate check") { model.startScan(skipCheck: true) }
                     Button("Eject card") { model.ejectCard() }
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.bordered)
                 .fixedSize()
                 .help("A fast scan treats every file as new and only reads capture dates.")
             }
-
-            Spacer(minLength: 0)
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 40)
-        .padding(.vertical, 20)
+        .onAppear {
+            isScanFocused = true
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.5, bounce: 0.25)) { isInserted = true }
+        }
     }
 
     /// `64 GB · 12.3 GB free`, when the volume reports its capacity.
