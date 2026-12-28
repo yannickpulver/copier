@@ -605,3 +605,15 @@ private struct SyncFileRow: View {
         .padding(.vertical, 8)
     }
 }
+
+private extension FileKind {
+    /// Muted system colours, one per kind.
+    var color: Color {
+        switch self {
+        case .photo: return Color(nsColor: .systemBlue)
+        case .raw: return Color(nsColor: .systemIndigo)
+        case .video: return Color(nsColor: .systemPurple)
+        case .other: return Color(nsColor: .systemGray)
+        }
+    }
+}

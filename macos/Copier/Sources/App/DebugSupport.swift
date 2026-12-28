@@ -9,14 +9,15 @@
     ///
     /// - `COPIER_DEFAULTS_SUITE=<name>` — keep settings in their own defaults suite.
     /// - `COPIER_SNAPSHOT_DIR=<dir>` — write a PNG of the window on every phase change.
+    /// - `COPIER_SNAPSHOT_DRAWN=1` — let the window draw itself instead of asking the window
+    ///   server, which only has blank images while the screen is locked. No sidebar list.
     /// - `COPIER_SNAPSHOT_OPEN=settings|sync` — also open that screen and snapshot it.
     /// - `COPIER_SETTINGS_CHAPTER=backup|duplicateCheck|nas|general` — with `settings`, scroll to that chapter.
     /// - `COPIER_SNAPSHOT_COMPARE=1` — with `sync`, also run Compare and snapshot the result.
     /// - `COPIER_SYNC_SOURCES=<dir>|<dir>`, `COPIER_SYNC_TARGET=<dir>` — with `sync`, pick these folders first.
     /// - `COPIER_SNAPSHOT_COPY=1` — with `sync`, also run the copy and snapshot it running and done.
-    /// - `COPIER_SNAPSHOT_EXPAND=1` — on Review, also select the second day and snapshot `review-open`;
-    ///   `COPIER_SNAPSHOT_EXPAND=2026-11-09` selects that day instead.
-    /// - `COPIER_SNAPSHOT_SPLIT=1` — with `COPIER_SNAPSHOT_EXPAND=1`, also split that day and snapshot `review-split`.
+    /// - `COPIER_SNAPSHOT_EXPAND=1` — on Review, also open the second day's photos and snapshot
+    ///   `review-open`; `COPIER_SNAPSHOT_EXPAND=2026-11-09` opens that day instead.
     /// - `COPIER_FIXTURE_CARD=<dir>` — expose a folder as a card (read in `CopierApp`).
     /// - `COPIER_WINDOW_SIZE=920x620` — force the main window's content size, so a run
     ///   can check the layout at the window's minimum.
@@ -76,12 +77,7 @@
             return value == "1" || value.lowercased() == "true"
         }
 
-        /// With `COPIER_SNAPSHOT_SCAN=1`, also select the second day on Review: `COPIER_SNAPSHOT_EXPAND=1`.
-        static var splitsDay: Bool {
-            let value = environment["COPIER_SNAPSHOT_SPLIT"] ?? ""
-            return value == "1" || value.lowercased() == "true"
-        }
-
+        /// With `COPIER_SNAPSHOT_SCAN=1`, also open the second day on Review: `COPIER_SNAPSHOT_EXPAND=1`.
         static var expandsDay: Bool {
             let value = environment["COPIER_SNAPSHOT_EXPAND"] ?? ""
             return !value.isEmpty && value != "0" && value.lowercased() != "false"
@@ -115,11 +111,14 @@
 
         @MainActor
         private static func capture(_ name: String, into directory: URL) {
-            guard let window = mainWindow(), let content = window.contentView else { return }
+            let isDrawn = environment["COPIER_SNAPSHOT_DRAWN"] == "1"
+            // The frame view holds the title bar too.
+            guard let window = mainWindow(), let content = isDrawn ? window.contentView?.superview : window.contentView
+            else { return }
             let bounds = content.bounds
             guard bounds.width > 1, bounds.height > 1 else { return }
             let representation: NSBitmapImageRep
-            if let image = windowServerImage(of: window) {
+            if !isDrawn, let image = windowServerImage(of: window) {
                 representation = NSBitmapImageRep(cgImage: image)
             } else {
                 guard let cached = content.bitmapImageRepForCachingDisplay(in: bounds) else { return }
@@ -200,14 +199,8 @@
                 if phase == "review", DebugSupport.expandsDay {
                     Task { @MainActor in
                         try? await Task.sleep(for: .seconds(2))
-                        model.selectedDayID = DebugSupport.expandedDayID
-                            ?? model.orderedDays.dropFirst().first?.id ?? model.selectedDayID
+                        model.openRowID = DebugSupport.expandedDayID ?? model.rows.dropFirst().first?.id
                         DebugSupport.snapshot("review-open")
-                        if DebugSupport.splitsDay, let day = model.selectedDay {
-                            try? await Task.sleep(for: .seconds(2))
-                            model.split(day)
-                            DebugSupport.snapshot("review-split")
-                        }
                     }
                 }
             }

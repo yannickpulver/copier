@@ -35,6 +35,23 @@ public enum FolderNaming {
         return trimmed.isEmpty ? datePart : "\(datePart)\(separator)\(trimmed)"
     }
 
+    /// A typed folder name as it goes to disk: `2026.09.18 - ` with no title yet becomes
+    /// `2026.09.18`, and nothing in it can point to another folder. Only a date format with
+    /// folders of its own, like `YYYY/MM.DD`, lets that many of them through.
+    public static func cleanName(
+        _ typed: String,
+        format: String = defaultDateFormat,
+        separator: String = defaultSeparator
+    ) -> String {
+        var parts = typed.split(separator: "/", maxSplits: format.count { $0 == "/" }, omittingEmptySubsequences: false)
+            .map { $0.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespacesAndNewlines) }
+        let dangling = separator.trimmingCharacters(in: .whitespaces)
+        if !dangling.isEmpty, let last = parts.last, last.hasSuffix(dangling) {
+            parts[parts.count - 1] = String(last.dropLast(dangling.count)).trimmingCharacters(in: .whitespaces)
+        }
+        return parts.map { String($0.drop { $0 == "." }) }.filter { !$0.isEmpty }.joined(separator: "/")
+    }
+
     /// Folder names that already exist at `destination`, sorted, system folders excluded.
     public static func existingFolders(at destination: URL) -> [String] {
         Matcher.listExistingFolders(at: destination)

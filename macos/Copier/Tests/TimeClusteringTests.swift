@@ -98,22 +98,4 @@ struct TimeClusteringTests {
         #expect(clusters.map(\.title) == [nil, "Isa & Spencer"])
         #expect(clusters.map { $0.files.map(\.file.name) } == [["a.jpg", "c.jpg"], ["b.jpg", "d.jpg"]])
     }
-
-    @Test("the preview is the middle photo, or the middle video without photos")
-    func previewFile() {
-        let mixed = TimeClustering.cluster([
-            file("a.MP4", minutes: 0),
-            file("b.ARW", minutes: 1),
-            file("c.XML", minutes: 2),
-            file("d.JPG", minutes: 3),
-            file("e.ARW", minutes: 4),
-        ])
-        #expect(mixed[0].previewFile?.name == "d.JPG")
-
-        let videos = TimeClustering.cluster([file("a.MP4", minutes: 0), file("b.MP4", minutes: 1)])
-        #expect(videos[0].previewFile?.name == "b.MP4")
-
-        let sidecars = TimeClustering.cluster([file("a.XML", minutes: 0)])
-        #expect(sidecars[0].previewFile == nil)
-    }
 }

@@ -31,8 +31,8 @@ extension CommandLineTool {
           --files                    List every file
 
         BACKUP: WHICH FILES
-          (default)                  New files taken since the last backup
-          --all                      Everything that is not backed up, non-media files too
+          (default)                  Every photo and video that is not backed up
+          --all                      The same plus files that are not media
           --days <day>,<day>         Only these days, e.g. 2026-12-20
           --none                     Start with nothing, then add --include
           --include <pattern>        Add files by name or path, e.g. "*.MOV" (also backed-up ones)
@@ -40,9 +40,10 @@ extension CommandLineTool {
 
         BACKUP: WHICH FOLDERS
           --title [<day>=]<title>    New folder "<date> - <title>"; without a day, for all days
+          --name [<day>=]<name>      Folder with exactly this name, new or existing
           --folder [<day>=]<name>    Add to an existing folder at the destination
           --join <day>,<day>         Put days into one folder; "all" joins every selected day
-          --separate <day>           Give days that share a folder their own again
+          --separate <day>           New folder instead of continuing the last backup's
           --split <day>              One folder per block (30 minutes without a photo);
                                      name the blocks <day>#1, <day>#2 in --title and --folder
           --merge <day>              Undo a split that came from folders on the card

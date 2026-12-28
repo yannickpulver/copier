@@ -30,9 +30,9 @@ enum FolderPanel {
         return panel.runModal() == .OK ? panel.urls : []
     }
 
-    /// Reveal a file or folder in Finder.
+    /// Reveal files or folders in Finder.
     @MainActor
-    static func reveal(_ url: URL) {
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+    static func reveal(_ urls: [URL]) {
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
 }

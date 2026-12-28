@@ -23,6 +23,25 @@ struct FolderNamingTests {
         #expect(FolderNaming.formatDate(day, format: format) == expected)
     }
 
+    @Test("a typed name loses a dangling separator and can't leave the destination", arguments: [
+        ("2026.09.18 - ", "2026.09.18"),
+        ("2026.09.18 - Trip ", "2026.09.18 - Trip"),
+        ("Isa / Spencer", "Isa - Spencer"),
+        ("../..", "-.."),
+        ("..", ""),
+        ("  ", ""),
+    ])
+    func cleanName(typed: String, expected: String) {
+        #expect(FolderNaming.cleanName(typed) == expected)
+    }
+
+    @Test("a date format with folders keeps them in a typed name")
+    func cleanNameWithDateFolders() {
+        let format = "YYYY/MM.DD"
+        #expect(FolderNaming.cleanName("2026/09.18 - Isa/Spencer", format: format) == "2026/09.18 - Isa-Spencer")
+        #expect(FolderNaming.cleanName("../Trip", format: format) == "Trip")
+    }
+
     @Test("folder name appends the title when non-empty")
     func folderName() {
         #expect(FolderNaming.folderName(day: day, title: "Trip") == "2026.09.18 - Trip")

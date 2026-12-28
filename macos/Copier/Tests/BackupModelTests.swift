@@ -275,8 +275,75 @@ struct BackupModelTests {
         #expect(plan.totalBytes == 10000)
     }
 
-    @Test("joined days go into one folder dated after the first day, separate splits them again")
-    func joinedDays() async throws {
+    @Test("One folder takes everything ticked, dated after the first ticked day")
+    func oneFolder() async throws {
+        let fixture = try Fixture(days: Self.twoDays)
+        defer { fixture.remove() }
+        // Only the 19th belongs to this one, so it is no suggestion for both days.
+        let existing = fixture.destination.appendingPathComponent("2026.09.19 - Birds")
+        try FileManager.default.createDirectory(at: existing, withIntermediateDirectories: true)
+        let model = makeModel(fixture)
+        await model.refreshCards()
+        model.startScan()
+        try await wait(for: model, until: isReview)
+
+        #expect(model.folderCount == 2)
+        model.sharesFolder = true
+        #expect(model.dependencies.settings.sharesFolder)
+        #expect(model.folderCount == 1)
+        #expect(model.nameText(for: .shared) == "2026.09.18 - ")
+        #expect(model.awaitsTitle(for: .shared))
+        #expect(model.plan.folders.map(\.url.lastPathComponent) == ["2026.09.18"])
+        #expect(model.plan.fileCount == 4)
+
+        // With only the 19th left, its own folder is the suggestion.
+        model.setTicked(day: model.days[0], false)
+        #expect(model.nameText(for: .shared) == "2026.09.19 - Birds")
+        #expect(model.isExistingFolder(for: .shared))
+        #expect(model.plan.folders.map(\.url) == [existing])
+
+        // A typed name stays, whatever is ticked.
+        model.setName("Iceland/Trip", for: .shared)
+        model.setTickedAll(true)
+        #expect(model.plan.folders.map(\.url.lastPathComponent) == ["Iceland-Trip"])
+        #expect(!model.isExistingFolder(for: .shared))
+        // An empty field falls back to the suggestion.
+        model.setName("", for: .shared)
+        #expect(model.plan.folders.map(\.url.lastPathComponent) == ["2026.09.18"])
+
+        model.sharesFolder = false
+        #expect(model.plan.folders.count == 2)
+    }
+
+    @Test("A name typed for a day finds the folder that exists, in any case")
+    func typedNames() async throws {
+        let fixture = try Fixture(days: Self.twoDays)
+        defer { fixture.remove() }
+        let trip = fixture.destination.appendingPathComponent("Trip")
+        try FileManager.default.createDirectory(at: trip, withIntermediateDirectories: true)
+        let model = makeModel(fixture)
+        await model.refreshCards()
+        model.startScan()
+        try await wait(for: model, until: isReview)
+
+        let key = ShootKey(day: model.days[0].day)
+        #expect(model.nameText(for: key) == "2026.09.18 - ")
+        model.setName("trip", for: key)
+        #expect(model.nameText(for: key) == "trip")
+        #expect(model.target(for: key) == .existing(trip))
+        model.setName("2026.09.18 - Wedding", for: key)
+        #expect(model.plan.folders[0].url.lastPathComponent == "2026.09.18 - Wedding")
+        // The date alone, without its dangling separator.
+        model.setName("2026.09.18 - ", for: key)
+        #expect(model.plan.folders[0].url.lastPathComponent == "2026.09.18")
+        // Two days with the same name share the folder.
+        for day in model.days { model.setName("Both", for: ShootKey(day: day.day)) }
+        #expect(model.folderCount == 1)
+        #expect(model.plan.folders.map(\.files.count) == [4])
+    }
+
+    @Test("A backup of some days returns to the list with the rest, unticked")
+    func returnsToTheRest() async throws {
         let fixture = try Fixture(days: Self.twoDays)
         defer { fixture.remove() }
         let model = makeModel(fixture)
@@ -284,31 +351,32 @@ struct BackupModelTests {
         model.startScan()
         try await wait(for: model, until: isReview)
 
-        #expect(model.joinableDays.count == 2)
-        // A name typed on any of the days names the shared folder.
-        model.setTitle("Trip", for: model.days[1])
-        model.join(model.days)
-
-        #expect(model.folderGroups.map { $0.map(\.id) } == [["2026-09-19", "2026-09-18"]])
-        #expect(model.joinableDays.isEmpty)
-        #expect(model.folderName(for: model.days[1]) == "2026.09.18 - Trip")
-        let plan = model.plan
-        #expect(plan.folders.count == 1)
-        #expect(plan.folders[0].url.lastPathComponent == "2026.09.18 - Trip")
-        #expect(plan.fileCount == 4)
-
-        // Typing on a later day renames the shared folder.
-        model.setTitle("Iceland", for: model.days[1])
-        #expect(model.target(for: model.days[0]) == .new(title: "Iceland"))
-
-        // Days are still listed so files can be ticked off.
         model.setTicked(day: model.days[1], false)
-        #expect(model.plan.fileCount == 2)
-        model.setTicked(day: model.days[1], true)
+        model.startBackup()
+        try await wait(for: model, until: { $0.finishedCopy != nil })
 
-        model.separate(model.days[1])
-        #expect(model.folderGroups.isEmpty)
-        #expect(model.plan.folders.count == 2)
+        #expect(isReview(model))
+        #expect(model.finishedCopy?.files == 2)
+        #expect(model.finishedCopy?.folders.map(\.lastPathComponent) == ["2026.09.18"])
+        #expect(model.rows.map(\.id) == ["2026-09-19"])
+        #expect(model.backedUpRows.map(\.id) == ["2026-09-18"])
+        #expect(model.days[0].backedUpNote == "All 2 files backed up in destination › 2026.09.18 · 1 other")
+        #expect(model.tickedCount == 0)
+
+        // The last day ends on the done screen.
+        model.setTickedAll(true)
+        #expect(model.tickedCount == 2)
+        model.startBackup()
+        try await wait(for: model, until: isDone)
+        #expect(model.result?.folders.map(\.lastPathComponent) == ["2026.09.19"])
+    }
+
+    @Test("A RAW and its JPEG are one picture")
+    func pictures() {
+        let files = ["A.CR3", "A.JPG", "B.JPG", "B.XMP"].map {
+            ReviewFile(file: MediaFile(name: $0, url: URL(fileURLWithPath: "/card/\($0)"), relativePath: $0, size: 1, isMedia: $0 != "B.XMP"), reason: .new)
+        }
+        #expect(ReviewDay(day: nil, files: files).pictures.map(\.name) == ["A.CR3", "B.JPG"])
     }
 
     @Test("new days right after the last backup start in its folder")
@@ -336,17 +404,7 @@ struct BackupModelTests {
         #expect(model.target(for: model.days[2]) == .existing(trip))
         #expect(model.target(for: model.days[3]) == .new(title: ""))
         #expect(model.continuedDayIDs == ["2026-09-19", "2026-09-22"])
-        #expect(model.folderGroups.map { $0.map(\.id) } == [["2026-09-22", "2026-09-19"]])
         #expect(model.plan.folders.first { $0.url == trip }?.files.count == 2)
-
-        // Separate gives both days a new folder, and a rebuild does not undo that.
-        model.separate(model.days[1])
-        #expect(model.target(for: model.days[1]) == .new(title: ""))
-        #expect(model.target(for: model.days[2]) == .new(title: ""))
-        #expect(model.continuedDayIDs.isEmpty)
-        model.refreshDestinationInfo()
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(model.target(for: model.days[1]) == .new(title: ""))
     }
 
     @Test("without the last backup's folder at the destination nothing continues")
@@ -367,11 +425,11 @@ struct BackupModelTests {
         #expect(model.continuedDayIDs.isEmpty)
     }
 
-    @Test("a scan ticks only the days after the last backup")
-    func ticksSinceLastBackup() async throws {
+    @Test("a scan ticks everything new, also what is older than the last backup")
+    func ticksEverythingNew() async throws {
         let fixture = try Fixture(days: [
             ("2026-09-17", [("IMG_0001.JPG", 1000)]),
-            ("2026-09-18", [("IMG_0002.JPG", 1000)]),
+            ("2026-09-18", [("IMG_0002.JPG", 1000), ("IMG_0005.JPG", 1000)]),
             ("2026-09-19", [("IMG_0003.JPG", 1000), ("IMG_0004.JPG", 1000)]),
         ])
         defer { fixture.remove() }
@@ -382,22 +440,21 @@ struct BackupModelTests {
         model.startScan()
         try await wait(for: model, until: isReview)
 
-        #expect(model.hasBackedUpDays)
-        #expect(model.tickedCount == 2)
-        #expect(model.isTicked(day: model.days[0]) == false)
-        #expect(model.isSinceLastBackupTicked)
-        // The newest day with something new opens in the preview.
-        #expect(model.selectedDayID == "2026-09-19")
+        #expect(model.tickedCount == 4)
+        #expect(model.isAllTicked)
+        #expect(model.days.allSatisfy { model.isFullyTicked(day: $0) })
+        #expect(!model.isTicked(model.days[1].files[0]))
+        #expect(model.rows.map(\.id) == ["2026-09-19", "2026-09-18", "2026-09-17"])
 
-        model.setTickedAll(true)
-        #expect(model.tickedCount == 3)
-        #expect(model.isSinceLastBackupTicked == false)
-        model.tickSinceLastBackup()
-        #expect(model.tickedCount == 2)
+        // Leaving one photo out leaves the day partly ticked.
+        model.setTicked(model.days[2].files[0], false)
+        #expect(!model.isAllTicked)
+        #expect(model.isTicked(day: model.days[2]))
+        #expect(!model.isFullyTicked(day: model.days[2]))
     }
 
-    @Test("a scan ticks the rest of the day the last backup stopped in, which continues its folder")
-    func ticksRestOfLastBackupDay() async throws {
+    @Test("the rest of the day the last backup stopped in continues its folder")
+    func continuesLastBackupDay() async throws {
         let fixture = try Fixture(days: [
             // 10:00 new but older than the backup, 10:01 backed up, 10:02 new.
             ("2026-09-18", [("IMG_0001.JPG", 1000), ("IMG_0002.JPG", 1000), ("IMG_0003.JPG", 1000)]),
@@ -415,10 +472,6 @@ struct BackupModelTests {
         try await wait(for: model, until: isReview)
 
         let lastDay = model.days[0]
-        #expect(model.tickedCount == 2)
-        #expect(model.isTicked(lastDay.files[0]) == false)
-        #expect(model.isTicked(lastDay.files[2]))
-        #expect(model.isSinceLastBackupTicked)
         #expect(model.target(for: lastDay) == .existing(trip))
         #expect(model.continuedDayIDs == ["2026-09-18", "2026-09-19"])
     }
@@ -437,7 +490,7 @@ struct BackupModelTests {
         #expect(plan.jobs.allSatisfy { $0.destinationFolder.lastPathComponent == "Unknown" })
     }
 
-    @Test("Select all ticks every file, deselect all none")
+    @Test("Select all ticks every photo and video, deselect all none")
     func selectAll() async throws {
         let fixture = try Fixture(days: Self.twoDays)
         defer { fixture.remove() }
@@ -446,14 +499,16 @@ struct BackupModelTests {
         model.startScan()
         try await wait(for: model, until: isReview)
 
-        let all = model.days.flatMap(\.files).count
         model.setTickedAll(false)
         #expect(model.tickedCount == 0)
         #expect(!model.isAllTicked)
 
         model.setTickedAll(true)
-        #expect(model.tickedCount == all)
+        #expect(model.tickedCount == 4)
         #expect(model.isAllTicked)
+
+        model.setTickedAll(true, includingOther: true)
+        #expect(model.tickedCount == 5)
     }
 
     @Test("Select all leaves backed-up files unticked")
@@ -474,7 +529,7 @@ struct BackupModelTests {
         model.setTickedAll(false)
         model.setTickedAll(true)
         #expect(model.isAllTicked)
-        #expect(model.tickedCount == 3)
+        #expect(model.tickedCount == 2)
         #expect(backedUp.allSatisfy { !model.isTicked($0) })
 
         // A backed-up file ticked by hand keeps the button on "Deselect all", which clears it too.
@@ -530,8 +585,8 @@ struct BackupModelTests {
         #expect(model.tickedCount == 0)
         #expect(model.days.flatMap(\.files).allSatisfy { $0.reason != .new })
         #expect(model.reviewSubtitle.contains("backed up"))
-        // No day opens, so the preview says everything is backed up.
-        #expect(model.selectedDayID == nil)
+        #expect(model.rows.isEmpty)
+        #expect(model.backedUpRows.count == 2)
     }
 
     @Test("A backup copies the ticked files and finishes")
@@ -589,7 +644,7 @@ struct BackupModelTests {
 
         #expect(model.target(for: model.days[0]) == .existing(existing))
         #expect(model.target(for: model.days[1]) == .new(title: ""))
-        #expect(model.folderChoices(for: model.days[0]).first == "2026.09.18 - Already there")
+        #expect(model.folderChoices(for: [model.days[0].day]).sameDay == ["2026.09.18 - Already there"])
     }
 
     @Test("switching the destination keeps the folder names already typed")
@@ -613,12 +668,11 @@ struct BackupModelTests {
         // A day without a typed name still picks up the new destination's same-day folder.
         #expect(model.target(for: model.days[1]) == .existing(existing))
 
-        // A joined day keeps the shared name too.
-        model.join(model.days)
-        model.setTitle("Trip", for: model.days[1])
+        // A name typed in the field stays too.
+        model.setName("Trip", for: ShootKey(day: model.days[1].day))
         model.setDestination(fixture.destination)
         try await wait(for: model, until: { $0.existingFolderNames.isEmpty })
-        #expect(model.target(for: model.days[1]) == .new(title: "Trip"))
+        #expect(model.target(for: model.days[1]) == .named("Trip"))
     }
 
     @Test("a folder sorted on the card becomes its own block, named after it")
@@ -883,7 +937,7 @@ struct BackupModelTests {
         #expect(day.backedUpNote == "All 3 files backed up in nas.local › 2026.09.18 - Trip +1")
     }
 
-    @Test("days with nothing new are sorted into a second block, collapsed and unticked")
+    @Test("days with nothing new are listed apart and unticked")
     func backedUpDaysSortLast() async throws {
         let fixture = try Fixture(days: Self.twoDays)
         defer { fixture.remove() }
@@ -898,22 +952,16 @@ struct BackupModelTests {
         try await wait(for: model, until: isReview)
 
         #expect(model.days.map(\.id) == ["2026-09-18", "2026-09-19"])
-        // Active day first, settled day after it.
-        #expect(model.orderedDays.map(\.id) == ["2026-09-19", "2026-09-18"])
-        #expect(model.isBackedUpOnly(model.days[0]))
-        #expect(model.isBackedUpOnly(model.days[1]) == false)
-        #expect(model.selectedDayID == "2026-09-19")
-
-        let settled = try #require(model.orderedDays.last)
+        #expect(model.rows.map(\.id) == ["2026-09-19"])
+        let settled = try #require(model.backedUpRows.first).group
+        #expect(!model.isTicked(day: settled))
         // Where: the location and the dated folder above the camera subfolder.
         #expect(settled.backedUpNote == "All 2 files backed up in Fake NAS › 2026.09.18 - Trip · 1 other")
         #expect(settled.countsNote == "2 backed up · 1 other")
 
-        // Ticking a file in a settled day moves it back into the first block.
-        let file = try #require(settled.files.first { $0.reason == .backedUp })
-        model.setTicked(file, true)
-        #expect(model.orderedDays.map(\.id) == ["2026-09-19", "2026-09-18"])
-        #expect(model.isBackedUpOnly(settled) == false)
+        // It can still be copied again.
+        model.setTicked(day: settled, true)
+        #expect(model.plan.fileCount == 5)
     }
 
     @Test("a volume that holds a check location or destination is not a card")
