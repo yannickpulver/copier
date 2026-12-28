@@ -133,19 +133,23 @@ public struct ScanResult: Sendable {
     public var missing: [MediaFile]
     public var suggestedFolders: [SuggestedFolder]
     public var sources: [SourceResult]
+    /// Photos that are not backed up but whose RAW is, with the dated folders that hold it.
+    public var rawFolders: [URL: [URL]]
 
     public init(
         allFiles: [MediaFile],
         backedUp: [MediaFile],
         missing: [MediaFile],
         suggestedFolders: [SuggestedFolder],
-        sources: [SourceResult]
+        sources: [SourceResult],
+        rawFolders: [URL: [URL]] = [:]
     ) {
         self.allFiles = allFiles
         self.backedUp = backedUp
         self.missing = missing
         self.suggestedFolders = suggestedFolders
         self.sources = sources
+        self.rawFolders = rawFolders
     }
 
     /// Non-media files found on the card ("other").
@@ -205,6 +209,16 @@ public struct BackupScan: Sendable {
         }
         if Task.isCancelled { throw BackupError.cancelled }
 
+        var rawFolders: [URL: [URL]] = [:]
+        for position in results.indices {
+            let raws = RawMatch(files: files, index: results[position].index)
+            // A RAW that only got new metadata is the same photo: file it under the card's size.
+            for (key, folders) in raws.edited {
+                for folder in folders { results[position].index.add(key, folder: folder) }
+            }
+            for (file, folders) in raws.rawFolders { rawFolders[file, default: []] += folders }
+        }
+
         let match = Matcher.checkBackedUp(
             files: files,
             sources: results.map { SourceIndex(name: $0.name, index: $0.index) }
@@ -215,12 +229,14 @@ public struct BackupScan: Sendable {
             progress?(ScanEvent(phase: .metadata, count: done, total: total, detail: "\(done)/\(total)"))
         }
 
+        let missingURLs = Set(missing.map(\.url))
         return ScanResult(
             allFiles: files,
             backedUp: match.backedUp,
             missing: missing,
             suggestedFolders: match.suggestedFolders,
-            sources: results
+            sources: results,
+            rawFolders: rawFolders.filter { file, _ in missingURLs.contains(file) }
         )
     }
 

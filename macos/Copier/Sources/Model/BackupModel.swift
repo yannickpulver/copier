@@ -10,6 +10,8 @@ enum FileReason: String, Sendable {
     case new
     /// Already present somewhere — listed, greyed out, unticked.
     case backedUp = "backed up"
+    /// A JPG whose RAW is already present, while such JPGs are left out — unticked.
+    case rawBackedUp = "RAW backed up"
     /// Not a media file (sidecars such as `.XML`) — listed, greyed out, unticked.
     case other
 }
@@ -38,8 +40,13 @@ struct ReviewDay: Identifiable, Sendable {
     /// when nothing is new. A RAW and its JPEG count as one.
     let pictures: [MediaFile]
 
+    /// What ticking the day picks: its new files, else the JPGs that were left out because
+    /// their RAW is backed up, else every file.
+    let defaultFiles: [ReviewFile]
     /// Files already present in a check location.
     let backedUpCount: Int
+    /// JPGs left out because their RAW is already present.
+    let rawBackedUpCount: Int
     /// Non-media files (sidecars and the like).
     let otherCount: Int
     /// Where the backed-up files were found, most files first.
@@ -50,18 +57,24 @@ struct ReviewDay: Identifiable, Sendable {
         self.files = files
         self.places = places
         newFiles = files.filter { $0.reason == .new }
+        let leftOut = files.filter { $0.reason == .rawBackedUp }
+        defaultFiles = !newFiles.isEmpty ? newFiles : !leftOut.isEmpty ? leftOut : files
         var seen: Set<String> = []
-        pictures = (newFiles.isEmpty ? files : newFiles).map(\.file).filter {
+        pictures = defaultFiles.map(\.file).filter {
             $0.kind != .other && seen.insert($0.url.deletingPathExtension().path).inserted
         }
         clusters = TimeClustering.cluster(files)
         kindCounts = TimeClustering.kindCounts(files)
         backedUpCount = files.count { $0.reason == .backedUp }
+        rawBackedUpCount = leftOut.count
         otherCount = files.count { $0.reason == .other }
     }
 
     /// The detail line of a fully backed-up day, with the place most of it was found in.
     var backedUpNote: String {
+        if rawBackedUpCount > 0 {
+            return "\(Format.count(rawBackedUpCount)) JPG\(rawBackedUpCount == 1 ? "" : "s") left out, the RAW is backed up"
+        }
         guard backedUpCount > 0 else { return "\(otherCount) other file\(otherCount == 1 ? "" : "s")" }
         var note = "All \(backedUpCount) file\(backedUpCount == 1 ? "" : "s") backed up"
         if let place = places.first {
@@ -81,9 +94,9 @@ struct ReviewDay: Identifiable, Sendable {
 
     /// `82 new · 3 backed up · 1 other`, leaving out what is zero.
     var countsNote: String {
-        let newCount = files.count - backedUpCount - otherCount
         var parts: [String] = []
-        if newCount > 0 { parts.append("\(newCount) new") }
+        if !newFiles.isEmpty { parts.append("\(newFiles.count) new") }
+        if rawBackedUpCount > 0 { parts.append("\(rawBackedUpCount) with a backed-up RAW") }
         if backedUpCount > 0 { parts.append("\(backedUpCount) backed up") }
         if otherCount > 0 { parts.append("\(otherCount) other") }
         return parts.joined(separator: " · ")
@@ -234,8 +247,10 @@ final class BackupModel {
     // MARK: Review state
 
     private(set) var ticked: Set<URL> = []
-    /// The review list, newest first: what has something new, and what is all backed up.
+    /// The review list, newest first: what has something new, what only has JPGs of
+    /// backed-up RAWs, and what is all backed up.
     private(set) var rows: [ReviewRow] = []
+    private(set) var rawBackedUpRows: [ReviewRow] = []
     private(set) var backedUpRows: [ReviewRow] = []
     /// The row whose photos are showing.
     var openRowID: String?
@@ -243,23 +258,38 @@ final class BackupModel {
     var sharesFolder: Bool = false {
         didSet { if remembersChoices { dependencies.settings.sharesFolder = sharesFolder } }
     }
+    /// Treat JPGs as new although their RAW is already backed up.
+    var includesJPGsOfRaws: Bool = true {
+        didSet {
+            guard includesJPGsOfRaws != oldValue else { return }
+            if remembersChoices { dependencies.settings.includesJPGsOfRaws = includesJPGsOfRaws }
+            applyJPGChoice()
+        }
+    }
     /// Names typed, as they stand in the field; they win over ``targets``.
     private var typedNames: [ShootKey: String] = [:]
     private(set) var targets: [ShootKey: FolderTarget] = [:]
+    /// Folders the user picked; a new suggestion never replaces them.
+    private var chosen: Set<ShootKey> = []
+    /// Where new folders go that are not created at the selected destination.
+    private var newFolderPlaces: [ShootKey: URL] = [:]
     /// Days the user split into their time blocks — each block gets its own folder.
     private(set) var splitDayIDs: Set<String> = []
     /// Days that start in the last backup's folder, for the "Continues…" note.
     private(set) var continuedDayIDs: Set<String> = []
     /// The folder the last backup went to and the new days that follow it, as of the scan.
-    private var continuation: (folder: String, dayIDs: Set<String>)?
+    private var continuation: (folder: URL, dayIDs: Set<String>)?
     /// Set when a backup is done and the card still holds something new.
     private(set) var finishedCopy: FinishedCopy?
-    private(set) var existingFolderNames: [String] = []
+    /// The saved destinations, the selected one first.
+    private(set) var destinations: [BackupDestination] = []
+    /// A destination that is not mounted, although RAWs of this card lie in its folders.
+    private(set) var missedDestinations: [(destination: BackupDestination, days: Int)] = []
     var cameraSubfolders: Bool = false {
         didSet { if remembersChoices { dependencies.settings.cameraSubfolders = cameraSubfolders } }
     }
+    /// Where new folders are created.
     private(set) var destination: URL?
-    private(set) var destinationFreeBytes: Int64?
     /// Set when the plan does not fit — blocks the primary action.
     private(set) var shortfall: SpaceShortfall?
 
@@ -277,6 +307,8 @@ final class BackupModel {
     private let effects: any BackupEffects
     /// `false` keeps a one-off run (the command line) from changing the saved settings.
     private let remembersChoices: Bool
+    /// `false` when one destination was asked for: then everything goes there.
+    private let usesAllDestinations: Bool
     private var filesByURL: [URL: MediaFile] = [:]
     /// Every photo and video that is not backed up yet: what a scan and "Select all" tick.
     private var newIDs: Set<URL> = []
@@ -287,7 +319,8 @@ final class BackupModel {
     private var cameraCheck: Task<Void, Never>?
     private var speed = SpeedEstimator()
 
-    /// - Parameter destination: where to back up to; the saved choice when `nil`.
+    /// - Parameter destination: where everything goes. When `nil`, new folders go to the saved
+    ///   choice, and days that have a folder at another saved destination go there.
     init(
         dependencies: BackupDependencies = BackupDependencies(),
         effects: any BackupEffects = SilentBackupEffects(),
@@ -297,8 +330,10 @@ final class BackupModel {
         self.dependencies = dependencies
         self.effects = effects
         self.remembersChoices = remembersChoices
+        usesAllDestinations = destination == nil
         cameraSubfolders = dependencies.settings.cameraSubfolders
         sharesFolder = remembersChoices && dependencies.settings.sharesFolder
+        includesJPGsOfRaws = dependencies.settings.includesJPGsOfRaws
         self.destination = destination
             ?? dependencies.settings.selectedDestination.map { URL(fileURLWithPath: $0) }
             ?? dependencies.settings.transferDestinations.first.map { URL(fileURLWithPath: $0) }
@@ -365,8 +400,7 @@ final class BackupModel {
 
     /// `true` when ticking the day once more would add nothing.
     func isFullyTicked(day: ReviewDay) -> Bool {
-        let newFiles = day.newFiles
-        return (newFiles.isEmpty ? day.files : newFiles).allSatisfy { ticked.contains($0.id) }
+        day.defaultFiles.allSatisfy { ticked.contains($0.id) }
     }
 
     /// `false` when everything on the card is backed up — nothing for "Select all" to tick.
@@ -378,7 +412,35 @@ final class BackupModel {
 
     /// The rows with something ticked, oldest first.
     var tickedRows: [ReviewRow] {
-        (rows + backedUpRows).filter { isTicked(day: $0.group) }.sorted { $0.id < $1.id }
+        (rows + rawBackedUpRows + backedUpRows).filter { isTicked(day: $0.group) }.sorted { $0.id < $1.id }
+    }
+
+    /// The JPGs on the card whose RAW is backed up while they are not.
+    private var jpgsOfRaws: Set<URL> = []
+    var hasJPGsOfRaws: Bool { !jpgsOfRaws.isEmpty }
+
+    /// Why a file that is not backed up is listed.
+    private func reasonWhenMissing(_ url: URL) -> FileReason {
+        !includesJPGsOfRaws && jpgsOfRaws.contains(url) ? .rawBackedUp : .new
+    }
+
+    /// Move the JPGs of backed-up RAWs in or out of the new files, and tick them to match.
+    private func applyJPGChoice() {
+        guard hasJPGsOfRaws else { return }
+        var changed: Set<URL> = []
+        days = days.map { day in
+            let files = day.files.map { file -> ReviewFile in
+                guard file.reason == .new || file.reason == .rawBackedUp, jpgsOfRaws.contains(file.id) else { return file }
+                changed.insert(file.id)
+                return ReviewFile(file: file.file, reason: reasonWhenMissing(file.id))
+            }
+            return ReviewDay(day: day.day, files: files, places: day.places)
+        }
+        if includesJPGsOfRaws { ticked.formUnion(changed) } else { ticked.subtract(changed) }
+        shortfall = nil
+        rebuildRows()
+        continuation = findContinuation()
+        rebuildTargets()
     }
 
     private func rebuildRows() {
@@ -393,27 +455,83 @@ final class BackupModel {
             }
         }
         rows = all.filter { !$0.group.newFiles.isEmpty }
-        backedUpRows = all.filter { $0.group.newFiles.isEmpty }
+        rawBackedUpRows = all.filter { $0.group.newFiles.isEmpty && $0.group.rawBackedUpCount > 0 }
+        backedUpRows = all.filter { $0.group.newFiles.isEmpty && $0.group.rawBackedUpCount == 0 }
         newIDs = Set(days.flatMap(\.newFiles).map(\.id))
     }
 
     /// The target used for a day, a block or the shared folder: the typed name, otherwise
     /// the suggestion.
     func target(for key: ShootKey) -> FolderTarget {
-        typedNames[key].flatMap(target(named:)) ?? targets[key] ?? (key == .shared ? sharedSuggestion : .new(title: ""))
+        typedNames[key].flatMap { target(named: $0, for: key) } ?? targets[key] ?? (key == .shared ? sharedSuggestion : .new(title: ""))
     }
 
     /// The folder a typed name stands for: one that exists, or a new one. `nil` when the
     /// field holds no name.
-    private func target(named typed: String) -> FolderTarget? {
+    private func target(named typed: String, for key: ShootKey) -> FolderTarget? {
         let settings = dependencies.settings
         let name = FolderNaming.cleanName(typed, format: settings.dateFormat, separator: settings.folderSeparator)
         guard !name.isEmpty else { return nil }
         // Disks don't tell `birds` from `Birds`, so neither does this.
-        if let destination, let match = existingFolderNames.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
-            return .existing(destination.appending(path: match, directoryHint: .notDirectory))
+        if let place = info(newFolderPlace(for: key)),
+           let match = place.folders.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            return .existing(place.url(ofFolder: match))
         }
         return .named(name)
+    }
+
+    // MARK: - Places
+
+    private func info(_ url: URL?) -> BackupDestination? {
+        guard let url else { return nil }
+        return destinations.first { $0.url.path == url.path }
+    }
+
+    /// Folders at the selected destination.
+    var existingFolderNames: [String] { info(destination)?.folders ?? [] }
+    var destinationFreeBytes: Int64? { info(destination)?.freeBytes }
+    /// The destinations a folder can be picked or created at.
+    var reachableDestinations: [BackupDestination] { destinations.filter(\.isReachable) }
+
+    /// Where a new folder for `key` is created: where its field says, which is where the
+    /// folder it had before lies.
+    private func newFolderPlace(for key: ShootKey) -> URL? {
+        if let place = newFolderPlaces[key] { return place }
+        if case let .existing(url)? = targets[key], let place = destinations.first(where: { $0.holds(url) }) { return place.url }
+        return destination
+    }
+
+    /// The folder the files for `key` end up in.
+    func folderURL(for key: ShootKey) -> URL? {
+        let target = target(for: key)
+        if case let .existing(url) = target { return url }
+        return newFolderPlace(for: key)?.appending(path: folderName(for: folderDay(for: key), target: target), directoryHint: .notDirectory)
+    }
+
+    /// `NAS` or `Desktop`: the short name of the place a folder lies in.
+    func placeName(of folder: URL) -> String {
+        // `YYYY/MM.DD` puts folders one level deeper, so the destination can be further up.
+        let inside = destinations.filter { folder.path.hasPrefix($0.url.path + "/") }.max { $0.url.path.count < $1.url.path.count }
+        return (inside ?? BackupDestination(url: folder.deletingLastPathComponent())).shortName
+    }
+
+    /// Where the files for `key` go, for the tag in its field.
+    func placeName(for key: ShootKey) -> String? { folderURL(for: key).map(placeName(of:)) }
+
+    /// How much goes where, most first: `NAS 26 GB, Desktop 25.6 GB`.
+    var bytesPerPlace: [(place: String, bytes: Int64)] {
+        var bytes: [String: Int64] = [:]
+        for row in tickedRows {
+            guard let place = placeName(for: sharesFolder ? .shared : row.key) else { continue }
+            bytes[place, default: 0] += row.group.files.reduce(0) { $0 + (ticked.contains($1.id) ? $1.file.size : 0) }
+        }
+        return bytes.map { ($0.key, $0.value) }.sorted { ($0.bytes, $1.place) > ($1.bytes, $0.place) }
+    }
+
+    /// The same folder as the app reaches it, when it lies at a mounted destination.
+    private func reachable(_ folder: URL) -> URL? {
+        let name = folder.lastPathComponent
+        return destinations.first { $0.isReachable && $0.holds(folder) && $0.folders.contains(name) }?.url(ofFolder: name)
     }
 
     func day(withID id: String) -> ReviewDay? { days.first { $0.id == id } }
@@ -457,34 +575,41 @@ final class BackupModel {
         func tickedFiles(_ files: [ReviewFile]) -> [MediaFile] {
             files.filter { ticked.contains($0.id) }.map(\.file)
         }
+        func group(_ key: ShootKey, _ files: [MediaFile]) -> PlanGroup {
+            PlanGroup(day: key.day, target: target(for: key), files: files, destination: newFolderPlace(for: key))
+        }
         if sharesFolder {
             let picked = tickedRows
             guard let first = picked.first else { return [] }
             let files = picked.flatMap { tickedFiles($0.group.files) }
-            return [PlanGroup(day: first.key.day, target: target(for: .shared), files: files)]
+            return [PlanGroup(day: first.key.day, target: target(for: .shared), files: files, destination: newFolderPlace(for: .shared))]
         }
         return days.flatMap { day -> [PlanGroup] in
             guard isSplit(day) else {
-                return [PlanGroup(day: day.day, target: target(for: day), files: tickedFiles(day.files))]
+                return [group(ShootKey(day: day.day), tickedFiles(day.files))]
             }
             return day.clusters.enumerated().map { block, cluster in
-                PlanGroup(day: day.day, target: target(for: ShootKey(day: day.day, block: block)), files: tickedFiles(cluster.files))
+                group(ShootKey(day: day.day, block: block), tickedFiles(cluster.files))
             }
         }
     }
 
     /// Where everything ticked goes: the folder all of it has anyway, otherwise a new one
-    /// dated after the first day. A folder only some days belong to is never suggested.
+    /// dated after the first day. A folder only some days belong to is never suggested, nor
+    /// one at another destination than the one shown beside the field.
     private var sharedSuggestion: FolderTarget {
         let own = Set(tickedRows.map { target(for: $0.key) })
         guard own.count == 1, let target = own.first else { return .new(title: "") }
+        if case let .existing(url) = target, destinations.contains(where: { $0.url.path != destination?.path && $0.holds(url) }) {
+            return .new(title: "")
+        }
         return target
     }
 
     /// How many folders the ticked files go into.
     var folderCount: Int {
         if sharesFolder { return tickedCount == 0 ? 0 : 1 }
-        return Set(tickedRows.map { folderName(for: $0.key.day, target: target(for: $0.key)) }).count
+        return Set(tickedRows.map { folderURL(for: $0.key) }).count
     }
 
     /// Folder name a target renders to, for display in the field and the picker.
@@ -640,17 +765,22 @@ final class BackupModel {
         scan = nil
         days = []
         rows = []
+        rawBackedUpRows = []
         backedUpRows = []
+        jpgsOfRaws = []
         ticked = []
         openRowID = nil
         newIDs = []
         targets = [:]
         typedNames = [:]
+        chosen = []
+        newFolderPlaces = [:]
         splitDayIDs = []
         continuedDayIDs = []
         continuation = nil
         finishedCopy = nil
-        existingFolderNames = []
+        destinations = []
+        missedDestinations = []
         failedSources = []
         shortfall = nil
         progress = nil
@@ -668,7 +798,7 @@ final class BackupModel {
         shortfall = nil
 
         let dependencies = self.dependencies
-        let destination = self.destination
+        let destinationURLs = self.destinationURLs
         let throttle = Throttle<ScanEvent>(interval: 0.1) { [weak self] event in
             guard let self, case .scanning = self.phase else { return }
             self.phase = .scanning(event)
@@ -690,11 +820,10 @@ final class BackupModel {
                         throttle.send(event, force: isFinal)
                     }
                 )
-                let folders = destination.map { dependencies.existingFolders($0) } ?? []
-                let free = destination.map { dependencies.freeSpace.freeBytes(at: $0) }
+                let destinations = await BackupDestination.load(destinationURLs, with: dependencies)
                 if Task.isCancelled { return }
                 await MainActor.run {
-                    self?.scanFinished(result, existingFolders: folders, freeBytes: free)
+                    self?.scanFinished(result, destinations: destinations)
                 }
             } catch {
                 if Task.isCancelled { return }
@@ -705,7 +834,7 @@ final class BackupModel {
         }
     }
 
-    private func scanFinished(_ result: ScanResult, existingFolders: [String], freeBytes: Int64?) {
+    private func scanFinished(_ result: ScanResult, destinations: [BackupDestination]) {
         scan = result
         failedSources = result.sources.filter { !$0.succeeded }
         // A scan is the most accurate reachability check there is — fold it back into
@@ -714,8 +843,8 @@ final class BackupModel {
             guard let index = locations.firstIndex(where: { $0.sourceName == source.name }) else { continue }
             locations[index].reachable = source.succeeded
         }
-        existingFolderNames = existingFolders
-        destinationFreeBytes = freeBytes
+        self.destinations = destinations
+        jpgsOfRaws = Set(result.rawFolders.keys)
 
         // Enrichment (capture date, camera) only happened for the missing files —
         // fold it back into the full list so every row shows what is known.
@@ -742,7 +871,7 @@ final class BackupModel {
                     } else if backedUpURLs.contains(file.url) {
                         reason = .backedUp
                     } else {
-                        reason = .new
+                        reason = reasonWhenMissing(file.url)
                     }
                     return ReviewFile(file: file, reason: reason)
                 },
@@ -765,43 +894,79 @@ final class BackupModel {
         phase = .review
     }
 
-    /// Name each folder after its card folder, or preselect an existing folder per day
-    /// when one with the same date exists. New days right after the last backup start in
-    /// that backup's folder. A title the user already typed is kept — switching the
-    /// destination must not wipe it.
+    /// Suggest a folder for everything the user did not pick one for: the folder that holds
+    /// the RAWs, the card folder's name, an existing folder with the same date, or the
+    /// folder the last backup went to. The selected destination comes before the others.
     private func rebuildTargets() {
         let format = dependencies.settings.dateFormat
-        let continuation = continuation.flatMap { existingFolderNames.contains($0.folder) ? $0 : nil }
-        var continued: Set<String> = []
+        // The last backup may have gone somewhere else; a folder of that name counts too.
+        let continued = continuation.flatMap { last -> URL? in
+            reachable(last.folder) ?? info(destination).flatMap { place in
+                place.folders.contains(last.folder.lastPathComponent) ? place.url(ofFolder: last.folder.lastPathComponent) : nil
+            }
+        }
+        var continuedIDs: Set<String> = []
         var next: [ShootKey: FolderTarget] = [:]
+        var missed: [String: Set<String>] = [:]
         for group in days {
             // Folders named after a card folder belong to that block, not the day's first.
             let claimed = Set(group.clusters.compactMap(\.title).map { folderName(for: group.day, target: .new(title: $0)) })
-            let sameDay = existingFolderNames.filter { !claimed.contains($0) }
             for key in shootKeys(for: group) {
-                if let typed = targets[key], Self.hasTypedTitle(typed) {
-                    next[key] = typed
-                } else if let title = cardFolderTitle(for: key, in: group) {
+                if chosen.contains(key), let target = targets[key] {
+                    next[key] = target
+                    continue
+                }
+                let raws = rawFolders(for: key, in: group)
+                if let folder = raws.lazy.compactMap({ self.reachable($0) }).first {
+                    next[key] = .existing(folder)
+                    continue
+                }
+                if let folder = raws.first, let away = destinations.first(where: { !$0.isReachable && $0.holds(folder) }) {
+                    missed[away.id, default: []].insert(group.id)
+                }
+                if let title = cardFolderTitle(for: key, in: group) {
                     let name = folderName(for: key.day, target: .new(title: title))
-                    if let destination, existingFolderNames.contains(name) {
-                        next[key] = .existing(destination.appending(path: name, directoryHint: .notDirectory))
-                    } else {
-                        next[key] = .new(title: title)
-                    }
-                } else if let destination, let day = key.day, (key.block ?? 0) == 0,
-                          let match = FolderNaming.preselectedFolder(in: sameDay, for: day, format: format) {
+                    next[key] = reachableDestinations.first { $0.folders.contains(name) }.map { .existing($0.url(ofFolder: name)) }
+                        ?? .new(title: title)
+                } else if let day = key.day, (key.block ?? 0) == 0, let match = sameDayFolder(for: day, except: claimed, format: format) {
                     // Only the whole day, or the first block of a split one, picks up the same-day folder.
-                    next[key] = .existing(destination.appending(path: match, directoryHint: .notDirectory))
-                } else if key.block == nil, let destination, let continuation, continuation.dayIDs.contains(group.id) {
-                    next[key] = .existing(destination.appending(path: continuation.folder, directoryHint: .notDirectory))
-                    continued.insert(group.id)
+                    next[key] = .existing(match)
+                } else if key.block == nil, let continued, continuation?.dayIDs.contains(group.id) == true {
+                    next[key] = .existing(continued)
+                    continuedIDs.insert(group.id)
                 } else {
                     next[key] = .new(title: "")
                 }
             }
         }
         targets = next
-        continuedDayIDs = continued
+        continuedDayIDs = continuedIDs
+        missedDestinations = destinations.compactMap { destination in missed[destination.id].map { (destination, $0.count) } }
+    }
+
+    private func sameDayFolder(for day: Day, except claimed: Set<String>, format: String) -> URL? {
+        for place in reachableDestinations {
+            let free = place.folders.filter { !claimed.contains($0) }
+            if let name = FolderNaming.preselectedFolder(in: free, for: day, format: format) { return place.url(ofFolder: name) }
+        }
+        return nil
+    }
+
+    /// The folders that hold the RAWs of a day's or a block's JPGs, most RAWs first.
+    private func rawFolders(for key: ShootKey, in day: ReviewDay) -> [URL] {
+        guard let found = scan?.rawFolders, !found.isEmpty else { return [] }
+        let files = key.block.map { day.clusters[$0].files } ?? day.files
+        var counts: [URL: Int] = [:]
+        for file in files { for folder in Set(found[file.id] ?? []) { counts[folder, default: 0] += 1 } }
+        // With as many here as there, the selected destination wins.
+        func isHere(_ folder: URL) -> Int { info(destination)?.holds(folder) == true ? 1 : 0 }
+        return counts.keys.sorted { (counts[$0]!, isHere($0), $1.path) > (counts[$1]!, isHere($1), $0.path) }
+    }
+
+    /// The folder that holds the RAWs of the JPGs behind `key`, when it can be reached.
+    func rawFolder(for key: ShootKey) -> URL? {
+        guard let day = days.first(where: { $0.day == key.day }), key != .shared else { return nil }
+        return rawFolders(for: key, in: day).lazy.compactMap { self.reachable($0) }.first
     }
 
     /// Two days this far apart or closer still count as the same trip.
@@ -810,9 +975,9 @@ final class BackupModel {
     /// The folder the last backup went to and the new days that follow that backup without
     /// a gap longer than ``tripGap`` days — including the day it stopped in, when that day
     /// has new files after it.
-    private func findContinuation() -> (folder: String, dayIDs: Set<String>)? {
+    private func findContinuation() -> (folder: URL, dayIDs: Set<String>)? {
         guard let (index, laterFiles) = lastBackup,
-              let folder = days[index].places.first?.folder.lastPathComponent
+              let folder = days[index].places.first?.folder
         else { return nil }
         var previous = days[index].day
         var ids: Set<String> = laterFiles.isEmpty ? [] : [days[index].id]
@@ -838,11 +1003,6 @@ final class BackupModel {
             return day.clusters.count == 1 ? day.clusters[0].title : nil
         }
         return day.clusters.indices.contains(block) ? day.clusters[block].title : nil
-    }
-
-    private static func hasTypedTitle(_ target: FolderTarget) -> Bool {
-        if case let .new(title) = target { return !title.isEmpty }
-        return false
     }
 
     private func autoEnableCameraSubfolders() {
@@ -875,8 +1035,7 @@ final class BackupModel {
     /// off drops everything from that day.
     func setTicked(day: ReviewDay, _ isOn: Bool) {
         if isOn {
-            let candidates = day.newFiles.isEmpty ? day.files : day.newFiles
-            for file in candidates { ticked.insert(file.id) }
+            for file in day.defaultFiles { ticked.insert(file.id) }
         } else {
             for file in day.files { ticked.remove(file.id) }
         }
@@ -922,8 +1081,17 @@ final class BackupModel {
 
     func setTarget(_ target: FolderTarget, for key: ShootKey) {
         targets[key] = target
+        chosen.insert(key)
         typedNames[key] = nil
+        newFolderPlaces[key] = nil
         shortfall = nil
+    }
+
+    /// Start a new folder for `key` at `place`; its name waits for a title.
+    func setNewFolder(dated day: Day?, at place: URL, for key: ShootKey) {
+        setTarget(.new(title: ""), for: key)
+        newFolderPlaces[key] = place
+        typedNames[key] = newFolderPrefix(for: day)
     }
 
     /// Give each time block of `day` its own folder. The first block keeps the day's
@@ -938,6 +1106,7 @@ final class BackupModel {
                 ? current
                 : .new(title: day.clusters[block].title ?? "")
         }
+        if chosen.remove(whole) != nil { chosen.insert(ShootKey(day: day.day, block: 0)) }
         splitDayIDs.insert(day.id)
         rebuildRows()
         shortfall = nil
@@ -951,22 +1120,32 @@ final class BackupModel {
             targets[ShootKey(day: day.day, block: block)] = nil
         }
         targets[ShootKey(day: day.day)] = first
+        for block in day.clusters.indices where chosen.remove(ShootKey(day: day.day, block: block)) != nil && block == 0 {
+            chosen.insert(ShootKey(day: day.day))
+        }
         splitDayIDs.remove(day.id)
         rebuildRows()
         shortfall = nil
     }
 
-    /// Existing folders at the destination, those of one of `days` first, then newest first.
-    func folderChoices(for days: [Day?]) -> (sameDay: [String], others: [String]) {
+    /// Existing folders at a destination that are named for one of `days`, newest first.
+    func sameDayFolders(for days: [Day?], at place: BackupDestination) -> [String] {
         let format = dependencies.settings.dateFormat
         let dates = days.compactMap { $0.map { FolderNaming.formatDate($0, format: format) } }
-        let sorted = existingFolderNames.sorted(by: >)
-        let sameDay = sorted.filter { name in dates.contains { name.hasPrefix($0) } }
-        return (sameDay, sorted.filter { !sameDay.contains($0) })
+        return place.folders.sorted(by: >).filter { name in dates.contains { name.hasPrefix($0) } }
     }
 
     // MARK: - Destination
 
+    /// The destinations to look at, the selected one first.
+    private var destinationURLs: [URL] {
+        let saved = usesAllDestinations ? dependencies.settings.transferDestinations.map { URL(fileURLWithPath: $0) } : []
+        return ([destination].compactMap(\.self) + saved).reduce(into: []) { urls, url in
+            if !urls.contains(where: { $0.path == url.path }) { urls.append(url) }
+        }
+    }
+
+    /// Choose where new folders go.
     func setDestination(_ url: URL) {
         destination = url
         dependencies.settings.selectedDestination = url.path
@@ -979,17 +1158,17 @@ final class BackupModel {
         refreshDestinationInfo()
     }
 
-    /// Re-read the destination's folder list and free space off the main actor.
+    /// Re-read the folders and the free space of every destination off the main actor.
     func refreshDestinationInfo() {
-        guard let destination else { return }
+        let urls = destinationURLs
+        guard !urls.isEmpty else { return }
         let dependencies = self.dependencies
         Task { [weak self] in
-            let folders = await Task.detached { dependencies.existingFolders(destination) }.value
-            let free = await Task.detached { dependencies.freeSpace.freeBytes(at: destination) }.value
+            let loaded = await Task.detached { await BackupDestination.load(urls, with: dependencies) }.value
             await MainActor.run {
-                guard let self else { return }
-                self.existingFolderNames = folders
-                self.destinationFreeBytes = free
+                // Another destination was picked meanwhile; its own read follows.
+                guard let self, urls == self.destinationURLs else { return }
+                self.destinations = loaded
                 if case .review = self.phase { self.rebuildTargets() }
             }
         }
@@ -1090,11 +1269,10 @@ final class BackupModel {
     /// so the list shows what is left.
     private func markBackedUp(_ jobs: [CopyJob]) {
         let folders = Dictionary(jobs.map { ($0.file.url, $0.plannedFolder) }, uniquingKeysWith: { first, _ in first })
-        let location = destination?.lastPathComponent ?? ""
         days = days.map { day in
             let copied = Dictionary(grouping: day.files.compactMap { folders[$0.id] }, by: \.self).mapValues(\.count)
             guard !copied.isEmpty else { return day }
-            let places = copied.map { BackedUpPlace(location: location, folder: $0.key, count: $0.value) }
+            let places = copied.map { BackedUpPlace(location: placeName(of: $0.key), folder: $0.key, count: $0.value) }
             return ReviewDay(
                 day: day.day,
                 files: day.files.map { ReviewFile(file: $0.file, reason: folders[$0.id] == nil ? $0.reason : .backedUp) },
@@ -1104,7 +1282,10 @@ final class BackupModel {
         // What is left was left out on purpose.
         ticked = []
         typedNames = [:]
+        chosen = []
+        newFolderPlaces = [:]
         targets[.shared] = nil
+        jpgsOfRaws.subtract(folders.keys)
         openRowID = nil
         rebuildRows()
     }

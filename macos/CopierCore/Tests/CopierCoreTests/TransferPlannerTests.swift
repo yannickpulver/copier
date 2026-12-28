@@ -21,6 +21,19 @@ struct TransferPlannerTests {
     let dayOne = Day(year: 2026, month: 9, day: 17)
     let dayTwo = Day(year: 2026, month: 9, day: 18)
 
+    @Test("a group with its own destination creates its new folder there")
+    func destinationPerGroup() {
+        let file = MediaFile(name: "a.jpg", url: URL(fileURLWithPath: "/card/a.jpg"), relativePath: "a.jpg", size: 1, isMedia: true)
+        let plan = TransferPlanner.plan(
+            groups: [
+                PlanGroup(day: nil, target: .named("Trip"), files: [file], destination: URL(fileURLWithPath: "/nas")),
+                PlanGroup(day: nil, target: .named("Trip"), files: [file]),
+            ],
+            destination: URL(fileURLWithPath: "/desktop")
+        )
+        #expect(plan.folders.map(\.url.path) == ["/nas/Trip", "/desktop/Trip"])
+    }
+
     @Test("folder per day, new folders")
     func folderPerDayNew() {
         let files = [file("a.jpg", day: "2026-09-17"), file("b.jpg", day: "2026-09-18")]

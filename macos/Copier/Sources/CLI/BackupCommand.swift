@@ -48,6 +48,10 @@ extension CommandLineTool {
         var to: Date?
         /// The folder a backup would use; split days have one per block instead.
         var folder: String?
+        /// The destination that folder is at.
+        var destination: String?
+        /// JPGs left out because their RAW is backed up.
+        var jpgsOfRaws: Int
         var continuesLastBackup: Bool
         var isSplit: Bool
         var blocks: [BlockOutput]
@@ -96,7 +100,7 @@ extension CommandLineTool {
     // MARK: Commands
 
     private static let scanOptions: Set<String> = ["to", "skip"]
-    private static let scanFlags: Set<String> = ["skip-check"]
+    private static let scanFlags: Set<String> = ["skip-check", "jpgs-of-raws", "no-jpgs-of-raws"]
 
     func scan(_ raw: [String]) async throws {
         let arguments = try Arguments(raw, options: Self.scanOptions, flags: Self.scanFlags.union(["files"]))
@@ -125,7 +129,11 @@ extension CommandLineTool {
                     output("  \(day.id)#\(block + 1)  \(Self.files(day.clusters[block].files.count)) → \(name)")
                 }
             } else {
-                output("  → \(model.folderName(for: day))\(model.continuedDayIDs.contains(day.id) ? "  (continues the last backup)" : "")")
+                // A folder at another destination than the selected one shows where it is.
+                let url = model.folderURL(for: ShootKey(day: day.day))
+                let isElsewhere = url.map { !Self.isInside($0.path, model.destination?.path) } ?? false
+                let place = isElsewhere ? "  in \(url?.deletingLastPathComponent().path ?? "")" : ""
+                output("  → \(model.folderName(for: day))\(place)\(model.continuedDayIDs.contains(day.id) ? "  (continues the last backup)" : "")")
             }
             if arguments.has("files") {
                 for file in day.files { output("    \(file.reason.rawValue)  \(file.file.relativePath)  \(Format.bytes(file.file.size))") }
@@ -228,10 +236,15 @@ extension CommandLineTool {
             .compactMap(\.self).joined(separator: " · ")
     }
 
+    private static func isInside(_ path: String, _ folder: String?) -> Bool {
+        folder.map { path.hasPrefix($0 + "/") } ?? false
+    }
+
     private func describe(_ plan: PlanOutput) {
-        output("\(Self.files(plan.files)), \(Format.bytes(plan.bytes)) → \(plan.destination) (\(Format.bytes(plan.freeBytes)) free)")
+        let isSpread = plan.folders.contains { !Self.isInside($0.path, plan.destination) }
+        output("\(Self.files(plan.files)), \(Format.bytes(plan.bytes))" + (isSpread ? "" : " → \(plan.destination) (\(Format.bytes(plan.freeBytes)) free)"))
         for folder in plan.folders {
-            let name = (folder.path as NSString).lastPathComponent
+            let name = isSpread ? folder.path : (folder.path as NSString).lastPathComponent
             output("  \(name)  \(Self.files(folder.files))  \(Format.bytes(folder.bytes))  \(folder.exists ? "existing folder" : "new folder")")
         }
         if plan.cameraSubfolders { output("  One subfolder per camera.") }
@@ -246,6 +259,8 @@ extension CommandLineTool {
         let model = makeModel(destination: try arguments.last("to").map(destination))
         let card = try await card(arguments.positionals.first, in: model)
         model.select(card)
+        if arguments.has("jpgs-of-raws") { model.includesJPGsOfRaws = true }
+        if arguments.has("no-jpgs-of-raws") { model.includesJPGsOfRaws = false }
 
         for name in arguments.all("skip") {
             let matches = model.locations.filter { $0.displayName == name || $0.sourceName == name || $0.detail == name }
@@ -271,6 +286,9 @@ extension CommandLineTool {
 
         let unchecked = skipCheck ? [] : uncheckedLocations(model)
         for location in unchecked { note("warning: \(location.name) was not checked: \(location.reason)") }
+        for missed in model.missedDestinations {
+            note("warning: \(missed.destination.url.path) is not connected. It has the RAWs of \(missed.days) day\(missed.days == 1 ? "" : "s").")
+        }
         return (model, card, unchecked)
     }
 
@@ -305,6 +323,8 @@ extension CommandLineTool {
             from: dates.min(),
             to: dates.max(),
             folder: isSplit ? nil : model.folderName(for: day),
+            destination: isSplit ? nil : model.folderURL(for: ShootKey(day: day.day))?.deletingLastPathComponent().path,
+            jpgsOfRaws: day.rawBackedUpCount,
             continuesLastBackup: model.continuedDayIDs.contains(day.id),
             isSplit: isSplit,
             blocks: day.clusters.enumerated().map { block, cluster in
@@ -445,11 +465,12 @@ extension CommandLineTool {
     }
 
     private func existingFolder(_ name: String, in model: BackupModel) throws -> URL {
+        // The selected destination is the first one.
         let url = name.hasPrefix("/") || name.hasPrefix("~")
             ? Self.url(name)
-            : model.destination?.appending(path: name, directoryHint: .notDirectory)
+            : model.reachableDestinations.map { $0.url(ofFolder: name) }.first(where: Self.isFolder)
         guard let url, !name.isEmpty, Self.isFolder(url) else {
-            throw CLIError(message: "There is no folder \"\(name)\" at the destination. Use --title for a new one.")
+            throw CLIError(message: "There is no folder \"\(name)\" at a destination. Use --title for a new one.")
         }
         return url
     }
