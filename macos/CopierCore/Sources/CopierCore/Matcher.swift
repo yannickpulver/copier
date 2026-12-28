@@ -5,6 +5,8 @@ public struct LocationIndex: Sendable, Hashable {
     public private(set) var entries: [FileKey: [URL]]
     /// Folders that are there but could not be read. What they hold is unknown, not new.
     public var unreadFolders: [String] = []
+    /// Those of ``unreadFolders`` the walk started from: nothing below them was seen at all.
+    public var unreadRoots: [String] = []
 
     public init(entries: [FileKey: [URL]] = [:]) {
         self.entries = entries

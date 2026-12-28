@@ -164,6 +164,7 @@ struct FolderWalkTests {
         let first = try await FolderWalk.index(roots: ["/nas"], browser: browser, cacheFile: cacheFile)
         #expect(first.folders(for: b) == nil)
         #expect(first.unreadFolders == ["/nas/2026.01.01/Sony"])
+        #expect(first.unreadRoots.isEmpty)
 
         browser.set("/nas/2026.01.01/Sony", .init(modified: day1, files: [b]))
         browser.resetLog()
@@ -171,6 +172,19 @@ struct FolderWalkTests {
         #expect(second.folders(for: b) != nil)
         #expect(second.unreadFolders.isEmpty)
         #expect(browser.listed == ["/nas", "/nas/2026.01.01/Sony"])
+    }
+
+    @Test("an unread root is told apart, unless everything was found elsewhere")
+    func unreadRoot() async throws {
+        let browser = makeBrowser()
+        browser.set("/other", .init(modified: day1, files: [], fails: true))
+
+        let index = try await FolderWalk.index(roots: ["/nas", "/other"], browser: browser)
+        #expect(index.unreadRoots == ["/other"])
+        #expect(index.folders(for: a) != nil)
+
+        let found = try await FolderWalk.index(roots: ["/nas", "/other"], browser: browser, targetKeys: [a, b])
+        #expect(found.unreadRoots.isEmpty)
     }
 
     @Test("a full walk drops removed folders, an early stop keeps unvisited ones")
