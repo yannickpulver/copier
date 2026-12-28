@@ -1054,6 +1054,35 @@ struct BackupModelTests {
         #expect(model.tickedCount == 4) // nothing was checked, so everything is new
     }
 
+    @Test("one sentence names the locations, the fallback only while the NAS is away")
+    func locationsSummary() async throws {
+        let fixture = try Fixture(days: Self.twoDays)
+        defer { fixture.remove() }
+        let model = makeModel(fixture, sources: [])
+        #expect(model.locationsSummary == "No duplicate check, every file will look new")
+
+        model.dependencies.settings.synologyHost = "10.0.0.1"
+        model.dependencies.settings.synologyFolders = ["/photo"]
+        model.dependencies.settings.checkPaths = [
+            CheckPath(path: "/Users/me/Desktop"), CheckPath(path: "/Volumes/photo/2026", fallbackOnly: true),
+        ]
+        model.reloadLocations()
+        #expect(model.shownLocations.map(\.shortName) == ["NAS", "Desktop"])
+        #expect(model.locationsSummary == "Checks NAS and Desktop for duplicates")
+
+        model.toggleLocation(model.shownLocations[1])
+        #expect(model.shownLocations.count == 2)
+        #expect(model.locationsSummary == "Checks NAS for duplicates")
+
+        // Without the NAS the scan takes the fallback, so it shows up.
+        model.toggleLocation(model.shownLocations[0])
+        #expect(model.locationsSummary == "Checks 2026 for duplicates")
+
+        var away = model.locations
+        away[0].reachable = false
+        #expect(BackupModel.shown(away, without: []).map(\.shortName) == ["NAS", "Desktop", "2026"])
+    }
+
     @Test("after a failure the card goes back to ready, not straight into a scan")
     func retryReturnsToReady() async throws {
         let fixture = try Fixture(days: Self.twoDays)

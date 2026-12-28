@@ -84,38 +84,31 @@ private struct DebugSnapshotModifier: ViewModifier {
     }
 }
 
+private enum SidebarItem: Hashable {
+    case backup
+    case card(URL)
+    case folderSync
+}
+
 private struct Sidebar: View {
     @Bindable var backup: BackupModel
     @Bindable var router: AppRouter
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            List(selection: $router.screen) {
+            List(selection: selection) {
                 Label("SD Backup", systemImage: "sdcard")
-                    .tag(Screen.backup)
-                Label("Folder Sync", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
-                    .tag(Screen.folderSync)
-
-                Section("Cards") {
-                    if backup.cards.isEmpty {
-                        Label("No card", systemImage: "sdcard")
-                            .foregroundStyle(.secondary)
-                            .font(Theme.secondary)
-                    } else {
-                        ForEach(backup.cards) { card in
-                            Button {
-                                router.screen = .backup
-                                backup.select(card)
-                            } label: {
-                                CardRow(card: card, isSelected: backup.selectedCard?.url == card.url)
-                            }
-                            .buttonStyle(.plain)
-                            // Switching cards mid-copy would cancel the transfer.
-                            .disabled(backup.isCopying && backup.selectedCard?.url != card.url)
-                            .help(backup.isCopying ? "Finish or cancel the backup before switching cards." : "")
-                        }
-                    }
+                    .tag(SidebarItem.backup)
+                ForEach(backup.cards) { card in
+                    CardRow(card: card)
+                        .tag(SidebarItem.card(card.url))
+                        // Switching cards mid-copy would cancel the transfer.
+                        .selectionDisabled(isLocked(card))
+                        .opacity(isLocked(card) ? 0.5 : 1)
+                        .help(isLocked(card) ? "Finish or cancel the backup before switching cards." : "")
                 }
+                Label("Folder Sync", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
+                    .tag(SidebarItem.folderSync)
             }
             .listStyle(.sidebar)
 
@@ -149,41 +142,50 @@ private struct Sidebar: View {
     }
 
     private var isOnSettings: Bool { router.screen == .settings }
+
+    private func isLocked(_ card: RemovableVolume) -> Bool {
+        backup.isCopying && backup.selectedCard?.url != card.url
+    }
+
+    /// The row to highlight: the open card stands for SD Backup when there is one.
+    private var selection: Binding<SidebarItem?> {
+        Binding {
+            switch router.screen {
+            case .backup: backup.selectedCard.map { .card($0.url) } ?? .backup
+            case .folderSync: .folderSync
+            case .settings: nil
+            }
+        } set: { item in
+            switch item {
+            case .backup: router.screen = .backup
+            case .folderSync: router.screen = .folderSync
+            case let .card(url):
+                router.screen = .backup
+                if let card = backup.cards.first(where: { $0.url == url }) { backup.select(card) }
+            case nil: break
+            }
+        }
+    }
 }
 
-/// Card rows are plain buttons, so they draw the native-looking selected background
-/// themselves — the same rounded grey the sidebar rows above use.
+/// An inserted card, indented below SD Backup.
 private struct CardRow: View {
     let card: RemovableVolume
-    let isSelected: Bool
 
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "sdcard")
-                .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-            VStack(alignment: .leading, spacing: 1) {
-                Text(card.name)
-                    .font(Theme.secondary)
-                    .fontWeight(isSelected ? .medium : .regular)
-                    .lineLimit(1)
-                if card.totalBytes > 0 {
-                    Text(Format.bytes(card.totalBytes))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 5)
-        .background {
-            if isSelected {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color.primary.opacity(0.08))
+        VStack(alignment: .leading, spacing: 1) {
+            Text(card.name)
+                .font(Theme.secondary)
+                .lineLimit(1)
+            if card.totalBytes > 0 {
+                Text(Format.bytes(card.totalBytes))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
         }
-        .contentShape(.rect)
+        .padding(.leading, 29)
+        .padding(.vertical, 2)
     }
 }
 
@@ -200,7 +202,7 @@ private struct BackupScreen: View {
             case .ready:
                 ReadyView(model: model, router: router)
             case let .scanning(event):
-                ScanningView(model: model, event: event, router: router)
+                ScanningView(model: model, event: event)
             case .review:
                 ReviewView(model: model)
             case .copying:
@@ -212,6 +214,15 @@ private struct BackupScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background {
+            // Behind all three screens, so it keeps moving from one to the next.
+            if let glowLevel {
+                CardGlow(style: .rising(level: glowLevel))
+                    .ignoresSafeArea()
+            }
+        }
+        // No bar or line across the glow; the other screens keep the system's title bar.
+        .toolbarBackgroundVisibility(glowLevel == nil ? .automatic : .hidden, for: .windowToolbar)
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
         .toolbar {
@@ -222,6 +233,16 @@ private struct BackupScreen: View {
                         .help("Scan the card again (⌘R).")
                 }
             }
+        }
+    }
+
+    /// The glow rises with every step and is gone once there are photos to look at.
+    private var glowLevel: Double? {
+        switch model.phase {
+        case .waiting: 0.42
+        case .ready: 0.5
+        case .scanning: 0.66
+        default: nil
         }
     }
 

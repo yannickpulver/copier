@@ -168,6 +168,8 @@ struct LocationStatus: Identifiable, Sendable, Hashable {
     var reachable: Bool?
 
     var id: String { sourceName }
+    /// `NAS` instead of its address.
+    var shortName: String { isNAS ? "NAS" : displayName }
 }
 
 // MARK: - Dependencies
@@ -1400,6 +1402,27 @@ final class BackupModel {
 
     func isDisabled(_ location: LocationStatus) -> Bool {
         disabledLocationNames.contains(location.sourceName)
+    }
+
+    /// The locations worth showing: a fallback only while the scan would use it, because the
+    /// NAS does not answer or is switched off.
+    var shownLocations: [LocationStatus] { Self.shown(locations, without: disabledLocationNames) }
+
+    static func shown(_ locations: [LocationStatus], without disabled: Set<String>) -> [LocationStatus] {
+        let nasAnswers = locations.contains { $0.isNAS && $0.reachable != false && !disabled.contains($0.sourceName) }
+        return locations.filter { !$0.isFallback || !nasAnswers }
+    }
+
+    /// The locations the next scan looks through, as far as is known.
+    var checkedLocations: [LocationStatus] {
+        shownLocations.filter { $0.reachable != false && !isDisabled($0) }
+    }
+
+    /// `Checks NAS and Desktop for duplicates`
+    var locationsSummary: String {
+        let names = checkedLocations.map(\.shortName)
+        guard !names.isEmpty else { return "No duplicate check, every file will look new" }
+        return "Checks \(names.formatted(.list(type: .and).locale(Locale(identifier: "en")))) for duplicates"
     }
 
     /// Re-read the configured locations after a settings change.

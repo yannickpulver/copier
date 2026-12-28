@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The type, shape and color tokens from the design. Almost everything maps to a
-/// system color so the app follows light and dark mode on its own; blue is the only accent.
+/// system color so the app follows light and dark mode on its own. Blue is the accent; the orange glow
+/// belongs to the screens before Review.
 enum Theme {
     // Type
     static let body = Font.system(size: 13)
@@ -24,6 +25,31 @@ enum Theme {
     static let fieldBackground = Color(nsColor: .windowBackgroundColor)
     static let success = Color(nsColor: .systemGreen)
     static let warning = Color(nsColor: .systemOrange)
+    static let glow = Color(red: 1, green: 0.42, blue: 0.07)
+    /// White in dark mode, black in light mode, and the text on it.
+    static let neutral = Color(nsColor: .labelColor)
+    static let onNeutral = Color(nsColor: .windowBackgroundColor)
+}
+
+/// The main button on the glow, where the blue accent would clash. It keeps its fill in an
+/// inactive window; the system's prominent style drops it there and leaves dark text on dark.
+struct NeutralProminentButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(Theme.bodyMedium)
+            .foregroundStyle(Theme.onNeutral)
+            .padding(.horizontal, 14)
+            .frame(height: 28)
+            .background(Theme.neutral, in: .capsule)
+            .contentShape(.capsule)
+            .opacity(!isEnabled ? 0.4 : configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+extension ButtonStyle where Self == NeutralProminentButtonStyle {
+    static var neutralProminent: Self { Self() }
 }
 
 /// A grouped list container: surface fill, hairline border, 10 pt corners, no shadow.
@@ -40,18 +66,6 @@ struct GroupedBox<Content: View>: View {
             RoundedRectangle(cornerRadius: Theme.listRadius)
                 .strokeBorder(Theme.hairline, lineWidth: 1)
         )
-    }
-}
-
-/// The 11 pt uppercase section label the design uses above groups.
-struct SectionLabel: View {
-    let text: String
-
-    var body: some View {
-        Text(text.uppercased())
-            .font(Theme.caption)
-            .kerning(0.3)
-            .foregroundStyle(.secondary)
     }
 }
 
