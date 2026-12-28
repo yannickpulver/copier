@@ -151,6 +151,8 @@ public enum TransferPlanner {
         case let .new(title):
             let name = FolderNaming.folderName(day: day, title: title, format: dateFormat, separator: separator)
             return PlannedFolder(day: day, url: destination.appendingPathComponent(name), isNew: true, files: files)
+        case let .named(name):
+            return PlannedFolder(day: day, url: destination.appendingPathComponent(name), isNew: true, files: files)
         case let .existing(url):
             return PlannedFolder(day: day, url: url, isNew: false, files: files)
         }

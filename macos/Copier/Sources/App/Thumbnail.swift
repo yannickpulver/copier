@@ -38,6 +38,8 @@ actor ThumbnailCache {
 
     func image(for file: MediaFile, maxPixelSize: Int) async -> NSImage? {
         if let cached = images[file.url] { return cached }
+        // Scrolled away while waiting for its turn.
+        if Task.isCancelled { return nil }
         let cgImage = file.kind == .video
             ? await Self.videoFrame(file.url, maxPixelSize: maxPixelSize)
             : Self.embeddedPreview(file.url, maxPixelSize: maxPixelSize)
@@ -56,7 +58,27 @@ actor ThumbnailCache {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
         ]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        guard let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return withoutBars(preview, of: source)
+    }
+
+    /// Cameras store a 4:3 EXIF thumbnail with black bars around a 3:2 photo, so cut it to
+    /// the shape of the photo.
+    private static func withoutBars(_ preview: CGImage, of source: CGImageSource) -> CGImage {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
+              let height = properties[kCGImagePropertyPixelHeight] as? CGFloat, width > 0, height > 0
+        else { return preview }
+        // From 5 on, the orientation turns the photo on its side.
+        let isTurned = (properties[kCGImagePropertyOrientation] as? Int ?? 1) >= 5
+        let photo = isTurned ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+        let full = CGRect(x: 0, y: 0, width: preview.width, height: preview.height)
+        let fitted = AVMakeRect(aspectRatio: photo, insideRect: full)
+        // The bars bleed a pixel into the picture. Less than that is only rounding.
+        let bars = CGSize(width: full.width - fitted.width, height: full.height - fitted.height)
+        guard max(bars.width, bars.height) > 2 else { return preview }
+        let cut = fitted.insetBy(dx: bars.width > 2 ? 1 : 0, dy: bars.height > 2 ? 1 : 0).integral.intersection(full)
+        return preview.cropping(to: cut) ?? preview
     }
 
     private static func videoFrame(_ url: URL, maxPixelSize: Int) async -> CGImage? {

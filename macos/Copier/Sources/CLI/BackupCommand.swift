@@ -137,7 +137,7 @@ extension CommandLineTool {
         let arguments = try Arguments(
             raw,
             options: Self.scanOptions.union([
-                "days", "include", "exclude", "title", "folder", "join", "split", "merge", "separate",
+                "days", "include", "exclude", "title", "name", "folder", "join", "split", "merge", "separate",
             ]),
             flags: Self.scanFlags.union(["all", "none", "camera-subfolders", "no-camera-subfolders", "eject", "run"])
         )
@@ -338,7 +338,7 @@ extension CommandLineTool {
     private func select(_ arguments: Arguments, in model: BackupModel) throws {
         let bases = [arguments.has("all"), arguments.has("none"), !arguments.all("days").isEmpty]
         guard bases.count(where: \.self) <= 1 else { throw CLIError.usage("Use only one of --all, --none and --days.") }
-        if arguments.has("all") { model.setTickedAll(true) }
+        if arguments.has("all") { model.setTickedAll(true, includingOther: true) }
         if arguments.has("none") { model.setTickedAll(false) }
         if !arguments.all("days").isEmpty {
             let days = try list(arguments.all("days")).map { try day($0, in: model) }
@@ -370,7 +370,9 @@ extension CommandLineTool {
             }
             model.split(day)
         }
-        for id in list(arguments.all("separate")) { model.separate(try day(id, in: model)) }
+        for id in list(arguments.all("separate")) { model.setTitle("", for: try day(id, in: model)) }
+        /// Joined days, oldest first, under each of them.
+        var joined: [ShootKey: [ShootKey]] = [:]
         for value in arguments.all("join") {
             let days = value == "all"
                 ? model.days.filter { model.isTicked(day: $0) && !model.isSplit($0) }
@@ -379,17 +381,42 @@ extension CommandLineTool {
             if let split = days.first(where: model.isSplit) {
                 throw CLIError(message: "\(split.id) is split. Add --merge \(split.id) to join it.")
             }
-            model.join(days)
+            let keys = Set(days.map { ShootKey(day: $0.day) }.flatMap { joined[$0] ?? [$0] })
+            let group = model.days.map { ShootKey(day: $0.day) }.filter(keys.contains)
+            for key in group { joined[key] = group }
+            join(group, in: model)
         }
         for value in arguments.all("title") {
             let (keys, title) = try target(value, in: model)
-            for key in keys { model.setTitle(title, for: key) }
+            for key in keys {
+                let group = joined[key] ?? [key]
+                // Joined days share a name, so the first of them gives the date.
+                let target = group.count == 1
+                    ? FolderTarget.new(title: title)
+                    : .named(model.folderName(for: group[0].day, target: .new(title: title)))
+                for member in group { model.setTarget(target, for: member) }
+            }
         }
         for value in arguments.all("folder") {
             let (keys, name) = try target(value, in: model)
             let url = try existingFolder(name, in: model)
-            for key in keys { model.setExistingFolder(url, for: key) }
+            for key in keys.flatMap({ joined[$0] ?? [$0] }) { model.setExistingFolder(url, for: key) }
         }
+        for value in arguments.all("name") {
+            let (keys, name) = try target(value, in: model)
+            guard !name.isEmpty else { throw CLIError.usage("--name needs a folder name.") }
+            for key in keys.flatMap({ joined[$0] ?? [$0] }) { model.setName(name, for: key) }
+        }
+    }
+
+    /// Give days one folder: the first one any of them already has or is named after,
+    /// otherwise a new one dated after the first day.
+    private func join(_ keys: [ShootKey], in model: BackupModel) {
+        guard keys.count > 1 else { return }
+        let named = keys.lazy.map { model.target(for: $0) }.first { $0 != .new(title: "") }
+        var target = named ?? .new(title: "")
+        if case .new = target { target = .named(model.folderName(for: keys[0].day, target: target)) }
+        for key in keys { model.setTarget(target, for: key) }
     }
 
     /// `2026-12-20=Paris`, `2026-12-20#2=Paris`, or just `Paris` for every selected day.

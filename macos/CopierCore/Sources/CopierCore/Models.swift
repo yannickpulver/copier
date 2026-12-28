@@ -118,6 +118,8 @@ extension BackupError: LocalizedError {
 public enum FolderTarget: Sendable, Hashable {
     /// Create `<date> - <title>` (or just `<date>` when the title is empty).
     case new(title: String)
+    /// Create a folder with exactly this name.
+    case named(String)
     /// Add the files to this existing folder.
     case existing(URL)
 }

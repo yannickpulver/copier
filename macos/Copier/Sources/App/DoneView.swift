@@ -41,7 +41,7 @@ struct DoneView: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            Button("Show in Finder") { FolderPanel.reveal(folder) }
+                            Button("Show in Finder") { FolderPanel.reveal([folder]) }
                                 .buttonStyle(.link)
                                 .font(Theme.secondary)
                         }

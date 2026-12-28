@@ -8,16 +8,6 @@ enum FileKind: String, Sendable, CaseIterable {
     case video
     case other
 
-    /// Plural label used in the day-header counts.
-    func label(count: Int) -> String {
-        switch self {
-        case .photo: return count == 1 ? "photo" : "photos"
-        case .raw: return count == 1 ? "RAW" : "RAW"
-        case .video: return count == 1 ? "video" : "videos"
-        case .other: return "other"
-        }
-    }
-
     /// The kind a file name's extension stands for.
     init(fileName: String) {
         let ext = MediaExtensions.extension(of: fileName)
@@ -69,14 +59,6 @@ struct FileCluster: Identifiable, Sendable {
     var id: String {
         let time = (start?.timeIntervalSince1970).map { "\($0)" } ?? "undated-\(files.first?.file.name ?? "")"
         return title.map { "\($0)-\(time)" } ?? time
-    }
-
-    /// The file whose thumbnail stands for the cluster: the middle photo, or the middle
-    /// video when there are no photos.
-    var previewFile: MediaFile? {
-        let photos = files.map(\.file).filter { $0.kind == .photo || $0.kind == .raw }
-        let candidates = photos.isEmpty ? files.map(\.file).filter { $0.kind == .video } : photos
-        return candidates.isEmpty ? nil : candidates[candidates.count / 2]
     }
 }
 

@@ -78,8 +78,12 @@ struct InlineBanner: View {
 
     let kind: Kind
     let message: String
-    var actionTitle: String?
-    var action: (() -> Void)?
+    var actions: [Action] = []
+
+    struct Action {
+        let title: String
+        let run: () -> Void
+    }
 
     private var tint: Color {
         switch kind {
@@ -106,8 +110,8 @@ struct InlineBanner: View {
             Text(message)
                 .font(Theme.body)
             Spacer(minLength: 8)
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
+            ForEach(actions, id: \.title) { action in
+                Button(action.title, action: action.run)
                     .buttonStyle(.link)
                     .font(Theme.secondary)
             }

@@ -101,6 +101,16 @@ struct CommandLineToolTests {
         #expect(fixture.output.count == 2)
     }
 
+    @Test("--name takes the folder name as it is and also finds an existing folder")
+    func folderName() async throws {
+        let fixture = try Fixture()
+        try fixture.write("destination/Old/x.jpg", size: 1)
+        #expect(await fixture.run(
+            "backup", "--join", "2026-11-05,2026-11-06", "--name", "2026-11-05=Iceland", "--name", "2026-11-01=old", "--run"
+        ) == 0)
+        #expect(try await fixture.files() == ["Iceland/B.JPG", "Iceland/C.MOV", "Iceland/D.JPG", "Old/A.JPG", "Old/x.jpg"])
+    }
+
     @Test("A split day takes one folder per block")
     func splitDay() async throws {
         let fixture = try Fixture()

@@ -22,6 +22,7 @@ public final class SettingsStore: @unchecked Sendable {
         public static let syncTarget = "copier.syncTarget"
         public static let syncAppendSourceName = "copier.syncAppendSourceName"
         public static let cameraSubfolders = "copier.cameraSubfolders"
+        public static let sharesFolder = "copier.sharesFolder"
         public static let appearance = "copier.appearance"
         public static let openOnCardInsert = "copier.openOnCardInsert"
     }
@@ -132,6 +133,13 @@ public final class SettingsStore: @unchecked Sendable {
         set { defaults.set(newValue, forKey: Key.cameraSubfolders) }
     }
 
+    /// Whether the days picked on Review go into one folder together. Off gives
+    /// each day its own.
+    public var sharesFolder: Bool {
+        get { defaults.bool(forKey: Key.sharesFolder) }
+        set { defaults.set(newValue, forKey: Key.sharesFolder) }
+    }
+
     // MARK: Folder Sync
 
     public var syncTarget: String? {
@@ -151,7 +159,7 @@ public final class SettingsStore: @unchecked Sendable {
             Key.checkPaths, Key.transferDestinations, Key.selectedDestination,
             Key.synologyHost, Key.synologyPort, Key.synologyUser, Key.synologyPassword,
             Key.synologySecure, Key.synologyFolders, Key.dateFormat, Key.folderSeparator,
-            Key.syncTarget, Key.syncAppendSourceName, Key.cameraSubfolders, Key.openOnCardInsert,
+            Key.syncTarget, Key.syncAppendSourceName, Key.cameraSubfolders, Key.sharesFolder, Key.openOnCardInsert,
         ]
         for key in keys { defaults.removeObject(forKey: key) }
     }

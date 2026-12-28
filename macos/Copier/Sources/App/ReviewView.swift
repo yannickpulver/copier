@@ -1,59 +1,43 @@
 import CopierCore
 import SwiftUI
 
-extension FileKind {
-    /// Muted system colours, one per kind, used by the row badge and the header dots.
-    var color: Color {
-        switch self {
-        case .photo: return Color(nsColor: .systemBlue)
-        case .raw: return Color(nsColor: .systemIndigo)
-        case .video: return Color(nsColor: .systemPurple)
-        case .other: return Color(nsColor: .systemGray)
-        }
-    }
-}
-
-/// Screen 2 — what will be copied where. The days on the left, newest first; the day
-/// picked there on the right with its folder, shoots and files; the destination, total
-/// and the primary action at the bottom.
+/// Screen 2 — tick the days to back up, name their folder or folders, go. The days are
+/// one list, newest first, with everything new ticked; where it goes is at the bottom.
 struct ReviewView: View {
     @Bindable var model: BackupModel
+    @State private var showsBackedUp = false
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                CheckedLocationsLine(model: model)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                ForEach(model.failedSources, id: \.name) { source in
-                    InlineBanner(
-                        kind: .warning,
-                        message: "\(source.name) was not checked — \(reason(source)). Files stored there look new.",
-                        actionTitle: "Retry",
-                        action: { model.startScan() }
-                    )
-                }
+            banners
+            if model.canSelectAll {
+                SelectAllRow(model: model)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-
             Divider()
-
-            HStack(spacing: 0) {
-                DayList(model: model)
-                    .frame(width: 260)
-                Divider()
-                if let day = model.selectedDay {
-                    DayDetail(model: model, day: day)
-                        .id(day.id)
-                } else if model.allBackedUp {
-                    AllBackedUp(model: model)
-                } else {
-                    Text("Pick a day on the left.")
-                        .font(Theme.secondary)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    if model.rows.isEmpty {
+                        AllBackedUp(model: model)
+                    }
+                    ForEach(model.rows) { row in
+                        DayRow(model: model, row: row)
+                    }
+                    if !model.backedUpRows.isEmpty {
+                        let rows = model.backedUpRows
+                        BackedUpToggle(
+                            what: "\(rows.count) day\(rows.count == 1 ? "" : "s")",
+                            files: rows.reduce(0) { $0 + $1.group.files.count },
+                            isOpen: $showsBackedUp
+                        )
+                        if showsBackedUp {
+                            ForEach(rows) { row in
+                                DayRow(model: model, row: row)
+                            }
+                        }
+                    }
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
             }
             .frame(maxHeight: .infinity)
 
@@ -62,7 +46,7 @@ struct ReviewView: View {
                     kind: .error,
                     message: "Not enough space on \(shortfall.destination.lastPathComponent): \(Format.bytes(shortfall.shortfallBytes)) short of the \(Format.bytes(shortfall.requiredBytes)) needed."
                 )
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 8)
             }
 
@@ -70,13 +54,45 @@ struct ReviewView: View {
         }
     }
 
-    private func reason(_ source: SourceResult) -> String {
-        let reason = source.errorDescription ?? "no connection"
-        return reason.hasSuffix(".") ? String(reason.dropLast()) : reason
+    @ViewBuilder private var banners: some View {
+        if model.finishedCopy != nil || !model.failedSources.isEmpty || model.locations.isEmpty {
+            VStack(spacing: 8) {
+                if let copy = model.finishedCopy {
+                    InlineBanner(
+                        kind: .success,
+                        message: "\(Format.count(copy.files)) file\(copy.files == 1 ? "" : "s") backed up to \(copy.folders.count == 1 ? copy.folders[0].lastPathComponent : "\(copy.folders.count) folders")",
+                        actions: [
+                            .init(title: "Show in Finder") { FolderPanel.reveal(copy.folders) },
+                            .init(title: "Eject card") { model.ejectCard() },
+                        ]
+                    )
+                }
+                ForEach(model.failedSources, id: \.name) { source in
+                    InlineBanner(
+                        kind: .warning,
+                        message: "\(problem(source)). Photos stored there look new.",
+                        actions: [.init(title: "Retry") { model.startScan() }]
+                    )
+                }
+                if model.locations.isEmpty {
+                    InlineBanner(kind: .warning, message: "There are no check locations, so every file looks new.")
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+        }
+    }
+
+    /// `YANU-SSD-1 is not connected`, or why a location that is there could not be read.
+    private func problem(_ source: SourceResult) -> String {
+        guard let reason = source.errorDescription, !reason.hasSuffix("is not available") else {
+            return "\(source.name) is not connected"
+        }
+        return "\(source.name) was not checked: \(reason.hasSuffix(".") ? String(reason.dropLast()) : reason)"
     }
 }
 
-/// The preview when the card holds nothing new: says so plainly and offers the eject.
+/// Shown instead of days when the card holds nothing new: says so plainly and offers the eject.
 private struct AllBackedUp: View {
     let model: BackupModel
 
@@ -99,648 +115,364 @@ private struct AllBackedUp: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .padding(.top, 4)
-            Text("To copy files again, open a day under “already backed up”.")
+            Text("To copy files again, tick a day under “already backed up”.")
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.vertical, 60)
+        .frame(maxWidth: .infinity)
     }
 }
 
-// MARK: - Day list
+// MARK: - Days
 
-/// The days, newest first under month headers. Days that share a folder sit together in
-/// one frame; the fully backed-up days fold into one row at the end.
-private struct DayList: View {
-    @Bindable var model: BackupModel
-    @State private var showsBackedUpDays = false
+/// A checkbox with a dash for "some of it".
+private struct TriStateCheckbox: View {
+    let isAny: Bool
+    let isAll: Bool
+    let label: String
+    let set: (Bool) -> Void
 
     var body: some View {
-        let groups = model.folderGroups
-        let active = model.orderedDays.filter { !model.isBackedUpOnly($0) }
-        let settled = model.orderedDays.filter { model.isBackedUpOnly($0) }
-        let joinable = model.joinableDays
-
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                if model.canSelectAll {
-                    quickPicks
-                }
-                if joinable.count > 1 {
-                    joinBar(joinable)
-                }
-                ForEach(items(active: active, groups: groups)) { item in
-                    switch item {
-                    case let .month(title):
-                        Text(title.uppercased())
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .tracking(0.4)
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 14)
-                            .padding(.top, 10)
-                            .padding(.bottom, 3)
-                    case let .day(day):
-                        DayRow(model: model, day: day)
-                    case let .group(days):
-                        GroupFrame(model: model, days: days)
-                    }
-                }
-                if !settled.isEmpty {
-                    BackedUpRow(
-                        what: "\(settled.count) day\(settled.count == 1 ? "" : "s")",
-                        files: settled.reduce(0) { $0 + $1.files.count },
-                        isOpen: $showsBackedUpDays
-                    )
-                        .padding(.top, 4)
-                        .onChange(of: showsBackedUpDays) { _, isOpen in
-                            // Folding the days away also closes the one shown from them.
-                            if !isOpen, let day = model.selectedDay, model.isBackedUpOnly(day) {
-                                model.selectDefaultDay()
-                            }
-                        }
-                    if showsBackedUpDays {
-                        ForEach(settled) { day in
-                            DayRow(model: model, day: day, isSettled: true)
-                        }
-                    }
-                }
-            }
-            .padding(.bottom, 8)
+        Toggle(sources: [isAny, isAll].map { value in Binding(get: { value }, set: { set($0) }) }, isOn: \.self) {
+            Text(label)
         }
-        .background(Theme.surface)
-    }
-
-    /// `Since last backup` · `All new`: tapping the ticked choice again clears it.
-    private var quickPicks: some View {
-        HStack(spacing: 6) {
-            if model.hasBackedUpDays {
-                Chip(title: "Since last backup", isOn: model.isSinceLastBackupTicked) {
-                    if model.isSinceLastBackupTicked { model.setTickedAll(false) } else { model.tickSinceLastBackup() }
-                }
-            }
-            Chip(title: "All new", isOn: model.isAllTicked && !model.isSinceLastBackupTicked) {
-                model.setTickedAll(!model.isAllTicked || model.isSinceLastBackupTicked)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 2)
-    }
-
-    private func joinBar(_ days: [ReviewDay]) -> some View {
-        HStack(spacing: 8) {
-            Text("\(days.count) days ticked")
-                .font(Theme.secondary)
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 4)
-            Button("One folder") {
-                withAnimation(.snappy(duration: 0.2)) { model.join(days) }
-            }
-            .controlSize(.small)
-            .help("Put these days into one folder, dated after the first of them")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
-        .padding(.horizontal, 8)
-        .padding(.top, 8)
-    }
-
-    private enum Item: Identifiable {
-        case month(String)
-        case day(ReviewDay)
-        case group([ReviewDay])
-
-        var id: String {
-            switch self {
-            case let .month(title): return "month-\(title)"
-            case let .day(day): return day.id
-            case let .group(days): return "group-\(days.map(\.id).joined(separator: ","))"
-            }
-        }
-    }
-
-    /// Month headers, rows and group frames in list order. A group sits where its newest
-    /// day would.
-    private func items(active: [ReviewDay], groups: [[ReviewDay]]) -> [Item] {
-        var result: [Item] = []
-        var month: String?
-        var placed: Set<String> = []
-        for day in active where !placed.contains(day.id) {
-            let title = Format.month(day.day)
-            if title != month {
-                month = title
-                result.append(.month(title))
-            }
-            if let group = groups.first(where: { $0.contains { $0.id == day.id } }) {
-                result.append(.group(group))
-                placed.formUnion(group.map(\.id))
-            } else {
-                result.append(.day(day))
-            }
-        }
-        return result
+        .toggleStyle(.checkbox)
+        .labelsHidden()
+        .accessibilityLabel(label)
     }
 }
 
-/// A rounded toggle button for the quick picks above the list.
-private struct Chip: View {
-    let title: String
-    let isOn: Bool
-    let action: () -> Void
+/// `☑ Select all … 3 of 10 days`.
+private struct SelectAllRow: View {
+    let model: BackupModel
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 3)
-                .foregroundStyle(isOn ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.secondary))
-                .background(isOn ? Color.accentColor.opacity(0.2) : .clear, in: .capsule)
-                .overlay(Capsule().strokeBorder(isOn ? Color.accentColor.opacity(0.6) : Theme.hairline))
-                .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-    }
-}
-
-/// Days that share one folder: the folder on top, the days below it.
-private struct GroupFrame: View {
-    @Bindable var model: BackupModel
-    let days: [ReviewDay]
-
-    var body: some View {
-        let continues = days.contains { model.continuedDayIDs.contains($0.id) }
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "folder")
-                    .font(.system(size: 10))
-                Text(days.first.map(model.folderName(for:)) ?? "")
-                    .font(.system(size: 11, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 4)
-                Button("Separate") {
-                    if let first = days.first {
-                        withAnimation(.snappy(duration: 0.2)) { model.separate(first) }
-                    }
-                }
-                .buttonStyle(.link)
-                .font(.system(size: 11))
-                .help("Give each day its own folder again")
+        let days = Set(model.rows.map(\.group.id))
+        let ticked = Set(model.rows.filter { model.isTicked(day: $0.group) }.map(\.group.id))
+        HStack(spacing: 12) {
+            TriStateCheckbox(isAny: model.tickedCount > 0, isAll: model.isAllTicked, label: "Select all") {
+                model.setTickedAll($0)
             }
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 8)
-            .padding(.top, 6)
-            if continues {
-                Text("Continues your last backup")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 1)
-            }
-            ForEach(days) { day in
-                DayRow(model: model, day: day, isGrouped: true)
-            }
-            .padding(.horizontal, -6)
-        }
-        .padding(.bottom, 2)
-        .background(Color.accentColor.opacity(0.06), in: .rect(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(0.4)))
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-    }
-}
-
-/// One day: checkbox, date, where it goes (or when it was taken) and how many are new.
-private struct DayRow: View {
-    @Bindable var model: BackupModel
-    let day: ReviewDay
-    /// A day with nothing to copy: greyed.
-    var isSettled: Bool = false
-    /// Inside a group frame, which already names the folder.
-    var isGrouped: Bool = false
-
-    var body: some View {
-        let isTicked = model.isTicked(day: day)
-        let isSelected = model.selectedDayID == day.id
-        HStack(spacing: 9) {
-            Toggle("", isOn: Binding(get: { isTicked }, set: { model.setTicked(day: day, $0) }))
-                .labelsHidden()
-                .toggleStyle(.checkbox)
-                .accessibilityLabel("Include \(Format.day(day.day))")
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(Format.shortDay(day.day))
-                    .font(isTicked ? Theme.bodySemibold : Theme.body)
-                    .foregroundStyle(isTicked ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                Text(detail(isTicked: isTicked))
-                    .font(.system(size: 10.5, design: isTicked && !isGrouped ? .monospaced : .default))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .monospacedDigit()
-            }
-
-            Spacer(minLength: 4)
-
-            Text(Format.count(isSettled ? day.files.count : day.newFiles.count))
+            Text("Select all")
+                .font(Theme.body)
+                .onTapGesture { model.setTickedAll(!model.isAllTicked) }
+            Spacer()
+            Text("\(ticked.count) of \(days.count) day\(days.count == 1 ? "" : "s")")
                 .font(Theme.secondary)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(isSelected ? Color.accentColor.opacity(0.22) : .clear, in: .rect(cornerRadius: 6))
-        .contentShape(.rect)
-        .onTapGesture { model.selectedDayID = day.id }
-        .padding(.horizontal, 6)
-        .opacity(isSettled ? 0.6 : 1)
-    }
-
-    /// The folder a ticked day goes into, otherwise its time span.
-    private func detail(isTicked: Bool) -> String {
-        let range = Format.timeRange(day.files.map(\.file))
-        guard isTicked, !isSettled, !isGrouped else { return range.isEmpty ? " " : range }
-        if model.isSplit(day) { return "\(day.clusters.count) folders" }
-        return model.folderName(for: day)
+        .padding(.leading, 24)
+        .padding(.trailing, 58)
+        .padding(.vertical, 9)
     }
 }
 
-// MARK: - Day detail
-
-/// The picked day: its folder, what kinds of files it holds, its shoots and its files.
-private struct DayDetail: View {
+/// One day: checkbox, date, pictures, its folder when every day gets its own, and how
+/// much there is. The chevron opens its photos.
+private struct DayRow: View {
     @Bindable var model: BackupModel
-    let day: ReviewDay
+    let row: ReviewRow
 
-    /// Runs of backed-up shoots the user opened, by their first shoot's id.
-    @State private var openRuns: Set<String> = []
-
-    private var isSettled: Bool { model.isBackedUpOnly(day) }
+    private var day: ReviewDay { row.group }
+    /// A day with nothing to copy: greyed until it is ticked.
+    private var isBackedUp: Bool { day.newFiles.isEmpty }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                header
-                folder
-                    .padding(.bottom, 4)
-                let isSplit = model.isSplit(day) && !isSettled
-                ForEach(items) { item in
-                    switch item {
-                    case let .shoot(block, cluster):
-                        ShootSection(model: model, day: day, cluster: cluster, block: isSplit ? block : nil)
-                    case let .backedUp(id, shoots):
-                        BackedUpRow(
-                            what: "\(shoots.count) shoot\(shoots.count == 1 ? "" : "s")",
-                            files: shoots.reduce(0) { $0 + $1.cluster.files.count },
-                            isOpen: Binding(
-                                get: { openRuns.contains(id) },
-                                set: { if $0 { openRuns.insert(id) } else { openRuns.remove(id) } }
-                            )
-                        )
-                        if openRuns.contains(id) {
-                            ForEach(shoots, id: \.cluster.id) { shoot in
-                                ShootSection(model: model, day: day, cluster: shoot.cluster, block: isSplit ? shoot.block : nil)
-                            }
-                        }
-                    }
+        let isOn = model.isTicked(day: day)
+        let isOpen = model.openRowID == row.id
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                TriStateCheckbox(isAny: isOn, isAll: model.isFullyTicked(day: day), label: "Include \(Format.day(day.day))") {
+                    model.setTicked(day: day, $0)
                 }
-            }
-            .padding(16)
-        }
-    }
 
-    private enum Item: Identifiable {
-        case shoot(block: Int, cluster: FileCluster)
-        /// Shoots in a row with nothing new, folded into one line.
-        case backedUp(id: String, shoots: [(block: Int, cluster: FileCluster)])
-
-        var id: String {
-            switch self {
-            case let .shoot(_, cluster): cluster.id
-            case let .backedUp(id, _): "backed-up-\(id)"
-            }
-        }
-    }
-
-    /// The day's shoots in time order; on a day with something new, each run of shoots
-    /// that are all backed up folds into one line.
-    private var items: [Item] {
-        var items: [Item] = []
-        var run: [(block: Int, cluster: FileCluster)] = []
-        func flush() {
-            if let first = run.first { items.append(.backedUp(id: first.cluster.id, shoots: run)) }
-            run = []
-        }
-        for (block, cluster) in day.clusters.enumerated() {
-            if !isSettled, !cluster.files.contains(where: { $0.reason == .new || model.isTicked($0) }) {
-                run.append((block, cluster))
-            } else {
-                flush()
-                items.append(.shoot(block: block, cluster: cluster))
-            }
-        }
-        flush()
-        return items
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            Toggle(
-                "",
-                isOn: Binding(get: { model.isTicked(day: day) }, set: { model.setTicked(day: day, $0) })
-            )
-            .labelsHidden()
-            .toggleStyle(.checkbox)
-            .accessibilityLabel("Include \(Format.day(day.day))")
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(Format.dayWithWeekday(day.day))
-                    .font(.system(size: 15, weight: .semibold))
-                Text(detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .help(isSettled ? day.placesDetail : "")
-            }
-
-            Spacer(minLength: 8)
-
-            if !isSettled {
-                if model.isSplit(day) {
-                    Button {
-                        model.merge(day)
-                    } label: {
-                        Label("Merge", systemImage: "arrow.triangle.merge")
-                    }
-                    .controlSize(.small)
-                    .help("Put the whole day back into one folder")
-                } else if model.canSplit(day), model.isTicked(day: day) {
-                    Button {
-                        model.split(day)
-                    } label: {
-                        Label("Split into \(day.clusters.count) folders", systemImage: "scissors")
-                    }
-                    .controlSize(.small)
-                    .help("One folder per shoot")
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(Format.shortDay(day.day))
+                        .font(Theme.bodySemibold)
+                    Text(row.cardFolder ?? Format.timeRange(day.files.map(\.file)))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
                 }
+                .lineLimit(1)
+                .frame(width: 92, alignment: .leading)
+                .help([row.cardFolder, day.countsNote].compactMap(\.self).joined(separator: " · "))
+
+                PictureRow(files: isOpen ? [] : day.pictures)
+
+                if isOn, !model.sharesFolder {
+                    FolderField(model: model, key: row.key, days: [day.day])
+                        .frame(width: 252)
+                }
+
+                amount(isOn: isOn)
+                    .frame(width: 62, alignment: .trailing)
+
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { model.openRowID = isOpen ? nil : row.id }
+                } label: {
+                    Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isOpen ? "Hide photos" : "Show photos")
+                .help(isOpen ? "Hide photos" : "Show photos")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .contentShape(.rect)
+            .onTapGesture { model.setTicked(day: day, !isOn) }
+
+            if isOpen {
+                PhotoGrid(model: model, day: day)
+                    .padding(.leading, 40)
+                    .padding(.trailing, 12)
+                    .padding(.top, 2)
+                    .padding(.bottom, 12)
             }
         }
+        .background(isOn ? Color.accentColor.opacity(0.14) : .clear, in: .rect(cornerRadius: 8))
+        .opacity(isBackedUp && !isOn ? 0.6 : 1)
     }
 
-    @ViewBuilder private var folder: some View {
-        if isSettled {
-            EmptyView()
-        } else if !model.isTicked(day: day) {
-            Text("Tick this day to back it up.")
+    /// What of the day gets copied, or would be when it is ticked.
+    private func amount(isOn: Bool) -> some View {
+        let files = isOn ? day.files.filter(model.isTicked) : isBackedUp ? day.files : day.newFiles
+        return VStack(alignment: .trailing, spacing: 1) {
+            Text("\(Format.count(files.count)) file\(files.count == 1 ? "" : "s")")
                 .font(Theme.secondary)
+            Text(Format.bytes(files.reduce(0) { $0 + $1.file.size }))
+                .font(.system(size: 11))
                 .foregroundStyle(.secondary)
-        } else if !model.isSplit(day) {
-            VStack(alignment: .leading, spacing: 8) {
-                FolderField(model: model, day: day)
-                if let note {
-                    HStack(spacing: 8) {
-                        Text(note)
-                            .font(Theme.secondary)
-                            .foregroundStyle(.secondary)
-                        Button("Separate") {
-                            withAnimation(.snappy(duration: 0.2)) { model.separate(day) }
-                        }
-                        .buttonStyle(.link)
-                        .font(Theme.secondary)
-                    }
+        }
+        .lineLimit(1)
+        .monospacedDigit()
+    }
+}
+
+/// As many pictures as fit, spread over the day.
+private struct PictureRow: View {
+    let files: [MediaFile]
+
+    private static let size = CGSize(width: 66, height: 44)
+    private static let gap: CGFloat = 4
+
+    var body: some View {
+        GeometryReader { space in
+            let count = Int((space.size.width + Self.gap) / (Self.size.width + Self.gap))
+            let fill = (space.size.width + Self.gap) / CGFloat(max(count, 1)) - Self.gap
+            HStack(spacing: Self.gap) {
+                ForEach(picks(count), id: \.url) { file in
+                    // A full row ends where the space does.
+                    Thumbnail(file: file, size: CGSize(width: files.count < count ? Self.size.width : fill, height: Self.size.height))
                 }
             }
         }
-        KindCounts(counts: day.kindCounts)
-            .opacity(isSettled ? 0.55 : 1)
+        .frame(height: Self.size.height)
     }
 
-    /// Why this day shares its folder: it continues the last backup, or it was joined.
-    private var note: String? {
-        if model.continuedDayIDs.contains(day.id) { return "Continues your last backup" }
-        guard let group = model.group(of: day) else { return nil }
-        let others = group.filter { $0.id != day.id }.map { Format.shortDay($0.day) }
-        return "Shared with \(others.formatted(.list(type: .and)))"
-    }
-
-    /// `82 new · 3 backed up · 10:00–15:00`, or where a fully backed-up day was found.
-    private var detail: String {
-        let range = Format.timeRange(day.files.map(\.file))
-        let counts = isSettled ? day.backedUpNote : day.countsNote
-        return [counts, range].filter { !$0.isEmpty }.joined(separator: " · ")
+    private func picks(_ count: Int) -> [MediaFile] {
+        guard count > 0, files.count > count else { return count > 0 ? files : [] }
+        // The middle of each of `count` equal stretches: the first shot is often a test.
+        return (0..<count).map { files[(2 * $0 + 1) * files.count / (2 * count)] }
     }
 }
 
 /// `› 4 days already backed up · 68 files` — folds what has nothing to copy.
-private struct BackedUpRow: View {
-    /// What is folded, e.g. `4 days` or `8 shoots`.
-    let what: String
+private struct BackedUpToggle: View {
+    /// What is folded, e.g. `4 days`; `nil` counts the files alone.
+    var what: String?
     let files: Int
     @Binding var isOpen: Bool
 
     var body: some View {
+        let count = "\(Format.count(files)) file\(files == 1 ? "" : "s")"
         Button {
             withAnimation(.snappy(duration: 0.2)) { isOpen.toggle() }
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: isOpen ? "chevron.down" : "chevron.right")
                     .font(.system(size: 10, weight: .bold))
-                Text("\(what) already backed up · \(Format.count(files)) file\(files == 1 ? "" : "s")")
+                Text(what.map { "\($0) already backed up · \(count)" } ?? "\(count) already backed up")
                     .font(Theme.secondary)
                 Spacer(minLength: 0)
             }
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .padding(.horizontal, what == nil ? 0 : 12)
     }
 }
 
-/// `● 112 photos  ● 36 videos` — the colours match the row badges.
-private struct KindCounts: View {
-    let counts: [(kind: FileKind, count: Int)]
+// MARK: - Photos of a day
 
-    var body: some View {
-        HStack(spacing: 10) {
-            ForEach(counts, id: \.kind) { entry in
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(entry.kind.color)
-                        .frame(width: 6, height: 6)
-                    Text("\(entry.count) \(entry.kind.label(count: entry.count))")
-                        .font(Theme.secondary)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-            }
-        }
-        .fixedSize()
-    }
-}
-
-// MARK: - Files
-
-/// One shoot of the day in its own box: its preview, time span and size on top, its
-/// files below. A shoot of a split day names its own folder in the header.
-private struct ShootSection: View {
+/// The files of an open day. On a day with something new, the backed-up ones stay folded.
+private struct PhotoGrid: View {
     @Bindable var model: BackupModel
     let day: ReviewDay
-    let cluster: FileCluster
-    /// The block of a split day; `nil` when the day goes into one folder.
-    let block: Int?
+    @State private var showsBackedUp = false
 
     var body: some View {
-        GroupedBox {
-            HStack(alignment: .center, spacing: 12) {
-                if let file = cluster.previewFile {
-                    Thumbnail(file: file, size: CGSize(width: 84, height: 56))
-                } else {
-                    RoundedRectangle(cornerRadius: 4).fill(.quaternary)
-                        .frame(width: 84, height: 56)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Format.span(from: cluster.start, to: cluster.end))
-                        .font(Theme.bodySemibold)
-                        .monospacedDigit()
-                    Text(summary)
-                        .font(Theme.secondary)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    if let title = cluster.title {
-                        Label(title, systemImage: "folder")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+        VStack(alignment: .leading, spacing: 6) {
+            if day.newFiles.isEmpty {
+                Text(day.backedUpNote)
+                    .font(Theme.secondary)
+                    .foregroundStyle(.secondary)
+                    .help(day.placesDetail)
+                grid(day.files)
+            } else {
+                grid(day.files.filter { $0.reason != .backedUp })
+                if day.backedUpCount > 0 {
+                    BackedUpToggle(files: day.backedUpCount, isOpen: $showsBackedUp)
+                        .help(day.placesDetail)
+                    if showsBackedUp {
+                        grid(day.files.filter { $0.reason == .backedUp })
                     }
                 }
-                .fixedSize()
-                Spacer(minLength: 8)
-                if let block {
-                    FolderField(model: model, day: day, block: block)
-                        .frame(maxWidth: 320)
-                }
-            }
-            .padding(10)
-
-            ForEach(cluster.files) { file in
-                Divider().padding(.leading, file.id == cluster.files.first?.id ? 0 : 38)
-                FileRow(model: model, file: file)
             }
         }
     }
 
-    /// `12 files · 340 MB`.
-    private var summary: String {
-        let count = cluster.files.count
-        let bytes = cluster.files.reduce(Int64(0)) { $0 + $1.file.size }
-        return "\(Format.count(count)) file\(count == 1 ? "" : "s") · \(Format.bytes(bytes))"
+    private func grid(_ files: [ReviewFile]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 6, alignment: .leading)], alignment: .leading, spacing: 6) {
+            ForEach(files) { file in
+                PhotoTile(file: file, isOn: model.isTicked(file)) { model.setTicked(file, $0) }
+            }
+        }
     }
 }
 
-private struct FileRow: View {
-    @Bindable var model: BackupModel
+/// One file; a click leaves it out or takes it back in.
+private struct PhotoTile: View {
     let file: ReviewFile
+    let isOn: Bool
+    let set: (Bool) -> Void
 
     var body: some View {
-        let isOn = model.isTicked(file)
-        HStack(spacing: 8) {
-            Toggle("", isOn: Binding(get: { isOn }, set: { model.setTicked(file, $0) }))
-                .labelsHidden()
-                .toggleStyle(.checkbox)
-                .accessibilityLabel("Include \(file.file.name)")
-
-            Image(systemName: file.file.kind.symbolName)
-                .font(.system(size: 10))
-                .foregroundStyle(file.file.kind.color)
-                .frame(width: 14)
-                .opacity(isOn ? 1 : 0.55)
-                .help(file.file.kind.rawValue)
-
-            Text(file.file.name)
-                .font(Theme.mono)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .foregroundStyle(isOn ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            if file.reason != .new {
-                TagChip(text: file.reason.rawValue)
-            }
-
-            if let camera = file.file.camera, !camera.isEmpty {
-                TagChip(text: camera)
-                    .lineLimit(1)
-            }
-
-            Text(Format.time(file.file.captureDate ?? file.file.modificationDate))
-                .font(Theme.secondary)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .frame(width: 48, alignment: .trailing)
-
-            Text(Format.bytes(file.file.size))
-                .font(Theme.secondary)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .frame(width: 70, alignment: .trailing)
+        Button {
+            set(!isOn)
+        } label: {
+            Thumbnail(file: file.file, size: CGSize(width: 88, height: 60))
+                .overlay(alignment: .bottomLeading) { kind }
+                .opacity(isOn ? 1 : 0.35)
+                .overlay(alignment: .topTrailing) {
+                    Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, isOn ? Color.accentColor : .white)
+                        .font(.system(size: 14))
+                        .shadow(radius: 1)
+                        .padding(4)
+                }
+                .contentShape(.rect)
         }
-        .padding(.horizontal, 12)
-        .frame(height: 30)
-        // A click anywhere but the checkbox shows the file on the card in Finder.
-        .contentShape(.rect)
-        .onTapGesture { NSWorkspace.shared.activateFileViewerSelecting([file.file.url]) }
-        .help("Show in Finder")
+        .buttonStyle(.plain)
+        .accessibilityLabel(file.file.name)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .help(detail)
+        .contextMenu {
+            Button("Show in Finder") { FolderPanel.reveal([file.file.url]) }
+        }
+    }
+
+    /// `RAW`, `MOV`, `XMP`: what a plain photo does not need.
+    @ViewBuilder private var kind: some View {
+        if file.file.kind != .photo {
+            Text(file.file.kind == .raw ? "RAW" : file.file.url.pathExtension.uppercased())
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(.black.opacity(0.55), in: .rect(cornerRadius: 3))
+                .padding(4)
+        }
+    }
+
+    private var detail: String {
+        let time = Format.time(file.file.captureDate ?? file.file.modificationDate)
+        return [file.file.name, time, Format.bytes(file.file.size), file.file.camera]
+            .compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
 // MARK: - Bottom bar
 
+/// One folder or one per day, where they go, and the primary action.
 private struct BottomBar: View {
     @Bindable var model: BackupModel
 
     var body: some View {
-        HStack(spacing: 12) {
-            destinationField
-
-            Toggle(
-                "Camera subfolders",
-                isOn: Binding(get: { model.cameraSubfolders }, set: { model.cameraSubfolders = $0 })
-            )
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .font(Theme.secondary)
-            .fixedSize()
-
-            Spacer(minLength: 8)
-
-            Text(Format.bytes(model.tickedBytes))
-                .font(Theme.secondary)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+        VStack(spacing: 10) {
+            HStack(spacing: 14) {
+                Picker("Folders", selection: $model.sharesFolder) {
+                    Text("One folder").tag(true)
+                    Text("One folder per day").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
                 .fixedSize()
 
-            Button {
-                model.startBackup()
-            } label: {
-                Text("Back up \(Format.count(model.tickedCount)) file\(model.tickedCount == 1 ? "" : "s")")
-                    .fontWeight(.semibold)
+                Spacer(minLength: 8)
+
+                Text(space)
+                    .font(Theme.secondary)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+
+                Toggle("Camera subfolders", isOn: $model.cameraSubfolders)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(Theme.secondary)
                     .fixedSize()
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .keyboardShortcut(.defaultAction)
-            .disabled(model.tickedCount == 0 || model.destination == nil)
+
+            HStack(spacing: 8) {
+                destinationMenu
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                if model.tickedCount == 0 {
+                    Text("Tick the days you want to back up")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if model.sharesFolder {
+                    FolderField(model: model, key: .shared, days: model.tickedRows.map(\.key.day), isLarge: true)
+                } else {
+                    Text("\(model.folderCount) folder\(model.folderCount == 1 ? "" : "s")")
+                        .font(.system(size: 14))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Button {
+                    model.startBackup()
+                } label: {
+                    Text(model.tickedCount == 0 ? "Back up files" : "Back up \(Format.count(model.tickedCount)) file\(model.tickedCount == 1 ? "" : "s")")
+                        .fontWeight(.semibold)
+                        .fixedSize()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+                .disabled(model.tickedCount == 0 || model.destination == nil)
+            }
         }
-        .padding(.horizontal, 22)
-        .frame(height: 56)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
         .background(Theme.surface)
         .overlay(alignment: .top) { Divider() }
+    }
+
+    /// `3.03 GB of 60.6 GB free`.
+    private var space: String {
+        let free = model.destinationFreeBytes.map { "\(Format.bytes($0)) free" }
+        let ticked = model.tickedCount == 0 ? nil : Format.bytes(model.tickedBytes)
+        return [ticked, free].compactMap(\.self).joined(separator: " of ")
     }
 
     private var destinationMenu: some View {
@@ -756,34 +488,14 @@ private struct BottomBar: View {
                 }
             }
         } label: {
-            // A macOS menu label shows only its icon and first text, so the free space
-            // sits beside the menu, inside the same field.
-            Label(model.destination.map(Format.destinationLabel) ?? "Choose a destination", systemImage: "externaldrive")
-                .font(Theme.secondary)
-                .fontWeight(.medium)
+            Label(model.destination?.lastPathComponent ?? "Choose a destination", systemImage: "externaldrive")
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-    }
-
-    private var destinationField: some View {
-        HStack(spacing: 8) {
-            destinationMenu
-            if let free = model.destinationFreeBytes {
-                Text("\(Format.bytes(free)) free")
-                    .monospacedDigit()
-            }
-        }
-        .font(Theme.secondary)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
         .padding(.horizontal, 10)
-        .frame(height: 32)
-        .background(Theme.fieldBackground)
-        .clipShape(.rect(cornerRadius: Theme.controlRadius))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.controlRadius)
-                .strokeBorder(Theme.hairline, lineWidth: 1)
-        )
+        .frame(height: 34)
+        .background(Theme.fieldBackground, in: .rect(cornerRadius: Theme.controlRadius))
+        .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius).strokeBorder(Theme.hairline))
+        .help(model.destination?.path ?? "")
     }
 }
