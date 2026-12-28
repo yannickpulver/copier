@@ -35,4 +35,10 @@ enum FolderPanel {
     static func reveal(_ urls: [URL]) {
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
+
+    /// Open a folder in Finder. Beeps when it is gone, e.g. because its disk was ejected.
+    @MainActor
+    static func open(_ folder: URL) {
+        if !NSWorkspace.shared.open(folder) { NSSound.beep() }
+    }
 }

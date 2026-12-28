@@ -3,7 +3,8 @@ import SwiftUI
 
 /// Names the folder a day, or everything ticked, goes into. The field holds the whole
 /// name: a new one starts with the date and waits for a title, a folder that already
-/// exists has a blue icon. The tag says which destination it is at, the chevron lists all.
+/// exists has a blue icon that opens it in Finder. The tag says which destination it is
+/// at, the chevron lists all.
 struct FolderField: View {
     @Bindable var model: BackupModel
     let key: ShootKey
@@ -18,11 +19,15 @@ struct FolderField: View {
         let exists = model.isExistingFolder(for: key)
         let name = model.nameText(for: key)
         HStack(spacing: 4) {
-            Image(systemName: exists ? "folder.fill" : "folder.badge.plus")
-                .font(.system(size: 13))
-                .foregroundStyle(exists ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
-                .frame(width: 22)
-                .accessibilityLabel(exists ? "Existing folder" : "New folder")
+            if case let .existing(folder) = model.target(for: key) {
+                OpenFolderButton(folder: folder)
+            } else {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22)
+                    .accessibilityLabel("New folder")
+            }
 
             TextField(
                 model.folderName(for: model.folderDay(for: key), target: model.target(for: key)),
@@ -59,6 +64,8 @@ struct FolderField: View {
                     .accessibilityHidden(true)
                 }
             }
+            // On the text only, so the icon keeps its own.
+            .help(exists ? "Adds to the existing folder \(name)" : name)
 
             if key != .shared, let place = model.placeName(for: key) {
                 TagChip(text: place)
@@ -85,7 +92,6 @@ struct FolderField: View {
             RoundedRectangle(cornerRadius: Theme.controlRadius)
                 .strokeBorder(isFocused ? Color.accentColor : Theme.hairline)
         )
-        .help(exists ? "Adds to the existing folder \(name)" : name)
     }
 
     /// A focused field selects all of its text, so typing a title would replace the date.
@@ -94,6 +100,27 @@ struct FolderField: View {
             let editors = NSApp.windows.lazy.compactMap { $0.firstResponder as? NSTextView }
             editors.first { $0.isFieldEditor }?.moveToEndOfDocument(nil)
         }
+    }
+}
+
+/// The icon of a folder that exists. A click opens the folder in Finder.
+private struct OpenFolderButton: View {
+    let folder: URL
+    @State private var isHovered = false
+
+    var body: some View {
+        Button { FolderPanel.open(folder) } label: {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 22, height: 22)
+                .background(isHovered ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 5))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Open \(folder.lastPathComponent) in Finder")
+        .accessibilityLabel("Open in Finder")
     }
 }
 
