@@ -112,6 +112,7 @@ private struct Holding: BackupIndexSource {
     let isFallbackOnly = false
     let files: [(name: String, size: Int64, folder: String)]
     var unread: [String] = []
+    var unreadRoots: [String] = []
 
     func index(
         targetKeys: Set<FileKey>,
@@ -121,6 +122,7 @@ private struct Holding: BackupIndexSource {
         var index = LocationIndex()
         for file in files { index.add(FileKey(name: file.name, size: file.size), folder: URL(fileURLWithPath: file.folder)) }
         index.unreadFolders = unread
+        index.unreadRoots = unreadRoots
         return index
     }
 }
@@ -570,7 +572,7 @@ struct BackupModelTests {
         model.startScan()
         try await wait(for: model, until: isReview)
 
-        #expect(!model.canSelectAll)
+        #expect(model.hasNothingNew)
         model.setTickedAll(true)
         #expect(model.tickedCount == 0)
     }
@@ -601,12 +603,72 @@ struct BackupModelTests {
         model.startScan()
         try await wait(for: model, until: isReview)
 
-        #expect(model.allBackedUp)
+        #expect(model.hasNothingNew)
         #expect(model.tickedCount == 0)
         #expect(model.days.flatMap(\.files).allSatisfy { $0.reason != .new })
-        #expect(model.reviewSubtitle.contains("backed up"))
+        #expect(model.reviewSubtitle == "nothing new")
+        #expect(model.nothingNewTitle == "Every photo is backed up")
+        #expect(model.nothingNewCounts == "4 JPGs from 2 days")
+        #expect(model.rawOnlyNote == nil)
         #expect(model.rows.isEmpty)
         #expect(model.backedUpRows.count == 2)
+    }
+
+    @Test("a camera's own files are not counted as backed up")
+    func cameraFilesAreNotBackedUp() async throws {
+        let fixture = try Fixture(days: Self.twoDays + [("2026-10-28", [("M3169.CTG", 10)])])
+        defer { fixture.remove() }
+        let model = makeModel(fixture, sources: [EverythingBackedUp(folder: fixture.destination)])
+        await model.refreshCards()
+        model.startScan()
+        try await wait(for: model, until: isReview)
+
+        #expect(model.hasNothingNew)
+        #expect(model.nothingNewCounts == "4 JPGs from 2 days")
+        #expect(model.backedUpDays.map(\.id) == ["2026-09-19", "2026-09-18"])
+        #expect(model.backedUpRows.count == 2)
+        #expect(model.otherRows.map(\.id) == ["2026-10-28"])
+    }
+
+    @Test("a card without photos does not claim that they are backed up")
+    func cardWithoutPhotos() async throws {
+        let fixture = try Fixture(days: [("2026-10-28", [("M3169.CTG", 10)])])
+        defer { fixture.remove() }
+        let model = makeModel(fixture, sources: [EverythingBackedUp(folder: fixture.destination)])
+        await model.refreshCards()
+        model.startScan()
+        try await wait(for: model, until: isReview)
+
+        #expect(model.nothingNewTitle == "No photos on this card")
+        #expect(model.nothingNewCounts == nil)
+    }
+
+    @Test("JPGs left out for their RAWs are listed with the folder of the RAWs, and come back with the switch")
+    func nothingNewWithRawsOnly() async throws {
+        let fixture = try Fixture(days: [("2026-09-18", [("IMG_0001.JPG", 1000), ("IMG_0002.JPG", 2000), ("IMG_0003.CR3", 30)])])
+        defer { fixture.remove() }
+        let folder = fixture.destination.appendingPathComponent("2026.09.18 - Trip")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let raws = Holding(files: [("IMG_0001.CR3", 90, folder.path), ("IMG_0002.CR3", 90, folder.path), ("IMG_0003.CR3", 30, folder.path)])
+        let model = makeModel(fixture, sources: [raws])
+        model.includesJPGsOfRaws = false
+        await model.refreshCards()
+        model.startScan()
+        try await wait(for: model, until: isReview)
+
+        #expect(model.hasNothingNew)
+        #expect(model.nothingNewCounts?.hasPrefix("1 RAW and 2 JPGs from ") == true)
+        #expect(model.rawOnlyNote == "For the JPGs, only the RAWs are backed up.")
+        let day = try #require(model.backedUpDays.first)
+        #expect(model.backedUpNote(for: day) == "1 RAW, 2 JPGs · RAW only")
+        #expect(model.backupFolders(for: day).map(\.url.path) == [folder.path])
+        #expect(model.backupFolders(for: day).map(\.place) == ["destination"])
+        #expect(model.backupFolders(for: day).map(\.isOpenable) == [true])
+
+        model.includesJPGsOfRaws = true
+        #expect(!model.hasNothingNew && model.tickedCount == 2)
+        model.includesJPGsOfRaws = false
+        #expect(model.hasNothingNew && model.tickedCount == 0)
     }
 
     @Test("A backup copies the ticked files and finishes")
@@ -955,6 +1017,25 @@ struct BackupModelTests {
 
         #expect(model.failedSources.isEmpty)
         #expect(model.unreadNotes == ["2 folders on Fake NAS could not be read, e.g. Moon + Drone."])
+    }
+
+    @Test("a location whose own folder could not be read counts as not checked and blocks the backup")
+    func unreadRootBlocksBackup() async throws {
+        let fixture = try Fixture(days: Self.twoDays)
+        defer { fixture.remove() }
+        let model = makeModel(fixture, sources: [Holding(files: [], unread: ["/photo/2026"], unreadRoots: ["/photo/2026"])])
+        await model.refreshCards()
+        model.startScan()
+        try await wait(for: model, until: isReview)
+
+        #expect(model.failedSources.map(\.errorDescription) == ["/photo/2026 could not be read"])
+        // One banner, not two.
+        #expect(model.unreadNotes.isEmpty)
+        #expect(model.unreadLocation?.name == "Fake NAS")
+        model.startBackup()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(isReview(model))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
     }
 
     @Test("a check path that is not mounted is reported instead of silently skipped")

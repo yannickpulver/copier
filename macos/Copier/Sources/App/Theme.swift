@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The type, shape and color tokens from the design. Almost everything maps to a
 /// system color so the app follows light and dark mode on its own. Blue is the accent; the orange glow
-/// belongs to the screens before Review.
+/// belongs to the screens with the card.
 enum Theme {
     // Type
     static let body = Font.system(size: 13)

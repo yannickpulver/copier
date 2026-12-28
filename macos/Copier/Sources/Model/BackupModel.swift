@@ -254,6 +254,10 @@ final class BackupModel {
     private(set) var rows: [ReviewRow] = []
     private(set) var rawBackedUpRows: [ReviewRow] = []
     private(set) var backedUpRows: [ReviewRow] = []
+    /// Days that only hold what a camera writes for itself. Never counted as backed up.
+    private(set) var otherRows: [ReviewRow] = []
+    /// List the days and their folders while nothing is new, instead of the one-line answer.
+    var showsBackedUpDays = false
     /// The row whose photos are showing.
     var openRowID: String?
     /// Put everything ticked into one folder instead of one per row.
@@ -385,12 +389,13 @@ final class BackupModel {
         ticked.reduce(0) { $0 + (filesByURL[$1]?.size ?? 0) }
     }
 
-    /// `true` when the card holds nothing new.
-    var allBackedUp: Bool { scan != nil && newIDs.isEmpty && !days.isEmpty }
+    /// `true` when a scan found nothing to back up.
+    var hasNothingNew: Bool { scan != nil && newIDs.isEmpty }
 
-    /// `11 new · 206 backed up`.
+    /// `11 new · 206 backed up`, or `nothing new`.
     var reviewSubtitle: String {
         guard scan != nil else { return "" }
+        if hasNothingNew { return "nothing new" }
         let backedUp = days.reduce(0) { $0 + $1.backedUpCount }
         return "\(Format.count(newIDs.count)) new" + (backedUp > 0 ? " · \(Format.count(backedUp)) backed up" : "")
     }
@@ -405,16 +410,13 @@ final class BackupModel {
         day.defaultFiles.allSatisfy { ticked.contains($0.id) }
     }
 
-    /// `false` when everything on the card is backed up — nothing for "Select all" to tick.
-    var canSelectAll: Bool { !newIDs.isEmpty }
-
     func isTicked(day: ReviewDay) -> Bool {
         day.files.contains { ticked.contains($0.id) }
     }
 
     /// The rows with something ticked, oldest first.
     var tickedRows: [ReviewRow] {
-        (rows + rawBackedUpRows + backedUpRows).filter { isTicked(day: $0.group) }.sorted { $0.id < $1.id }
+        (rows + rawBackedUpRows + backedUpRows + otherRows).filter { isTicked(day: $0.group) }.sorted { $0.id < $1.id }
     }
 
     /// The JPGs on the card whose RAW is backed up while they are not.
@@ -441,6 +443,8 @@ final class BackupModel {
         if includesJPGsOfRaws { ticked.formUnion(changed) } else { ticked.subtract(changed) }
         shortfall = nil
         rebuildRows()
+        // The screen for "nothing new" has no ticks to undo.
+        if hasNothingNew { ticked = [] }
         continuation = findContinuation()
         rebuildTargets()
     }
@@ -458,7 +462,8 @@ final class BackupModel {
         }
         rows = all.filter { !$0.group.newFiles.isEmpty }
         rawBackedUpRows = all.filter { $0.group.newFiles.isEmpty && $0.group.rawBackedUpCount > 0 }
-        backedUpRows = all.filter { $0.group.newFiles.isEmpty && $0.group.rawBackedUpCount == 0 }
+        backedUpRows = all.filter { $0.group.newFiles.isEmpty && $0.group.rawBackedUpCount == 0 && $0.group.backedUpCount > 0 }
+        otherRows = all.filter { $0.group.otherCount == $0.group.files.count }
         newIDs = Set(days.flatMap(\.newFiles).map(\.id))
     }
 
@@ -531,7 +536,7 @@ final class BackupModel {
     }
 
     /// The same folder as the app reaches it, when it lies at a mounted destination.
-    private func reachable(_ folder: URL) -> URL? {
+    func reachable(_ folder: URL) -> URL? {
         let name = folder.lastPathComponent
         return destinations.first { $0.isReachable && $0.holds(folder) && $0.folders.contains(name) }?.url(ofFolder: name)
     }
@@ -769,6 +774,8 @@ final class BackupModel {
         rows = []
         rawBackedUpRows = []
         backedUpRows = []
+        otherRows = []
+        showsBackedUpDays = false
         jpgsOfRaws = []
         ticked = []
         openRowID = nil
@@ -838,15 +845,32 @@ final class BackupModel {
 
     /// `2 folders on NAS could not be read, e.g. Moon + Drone.` per check location with such folders.
     var unreadNotes: [String] {
-        (scan?.sources ?? []).compactMap { source in
+        (scan?.sources ?? []).filter(\.succeeded).compactMap { source in
             guard let first = source.index.unreadFolders.first else { return nil }
             let count = source.index.unreadFolders.count
-            let place = locations.first { $0.sourceName == source.name }?.shortName ?? source.name
+            let place = placeName(of: source)
             let name = (first as NSString).lastPathComponent
             return count == 1
                 ? "\(name) on \(place) could not be read."
                 : "\(count) folders on \(place) could not be read, e.g. \(name)."
         }
+    }
+
+    /// `NAS` or `YANU-SSD-1` for a check location.
+    func placeName(of source: SourceResult) -> String {
+        locations.first { $0.sourceName == source.name }?.shortName ?? source.name
+    }
+
+    /// A location that answered while one of its own folders could not be read, such as a NAS
+    /// that is just waking up. Backing up now could copy everything it holds a second time,
+    /// so it has to wait. A location that is offline only warns: that can last for days.
+    var unreadLocation: SourceResult? {
+        let sources = scan?.sources ?? []
+        // Fallback paths stand in for the NAS.
+        let hasFallback = sources.contains { source in
+            source.succeeded && locations.contains { $0.isFallback && $0.sourceName == source.name }
+        }
+        return sources.first { !$0.index.unreadRoots.isEmpty && !($0.kind == .api && hasFallback) }
     }
 
     private func scanFinished(_ result: ScanResult, destinations: [BackupDestination]) {
@@ -902,6 +926,7 @@ final class BackupModel {
         splitDayIDs = Set(days.filter { canSplit($0) && $0.clusters.contains { $0.title != nil } }.map(\.id))
         rebuildRows()
         ticked = newIDs
+        showsBackedUpDays = false
         finishedCopy = nil
         continuation = findContinuation()
         rebuildTargets()
@@ -1196,7 +1221,7 @@ final class BackupModel {
     /// The free-space preflight stats the destination volume, so it runs off the main
     /// actor; the phase only switches once it came back clean.
     func startBackup() {
-        guard destination != nil else { return }
+        guard destination != nil, unreadLocation == nil else { return }
         let plan = self.plan
         guard !plan.jobs.isEmpty else { return }
 

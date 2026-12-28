@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// The layout the screens before Review share: a card, a title and what to do next. The
+/// The layout the screens around the card share: a card, a title and what to do next. The
 /// card and title keep their place from one screen to the next.
 struct CardStage<Card: View, Detail: View>: View {
     let title: String
     var subtitle: String?
+    var subtitleLines = 1
     @ViewBuilder var card: Card
     @ViewBuilder var detail: Detail
 
@@ -23,6 +24,9 @@ struct CardStage<Card: View, Detail: View>: View {
                             .font(Theme.body)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
+                            .lineLimit(subtitleLines)
+                            .multilineTextAlignment(.center)
+                            .lineSpacing(3)
                     }
                 }
                 .lineLimit(1)

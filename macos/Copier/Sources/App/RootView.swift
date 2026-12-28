@@ -215,7 +215,7 @@ private struct BackupScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background {
-            // Behind all three screens, so it keeps moving from one to the next.
+            // Behind all screens that have it, so it keeps moving from one to the next.
             if let glowLevel {
                 CardGlow(style: .rising(level: glowLevel))
                     .ignoresSafeArea()
@@ -236,12 +236,13 @@ private struct BackupScreen: View {
         }
     }
 
-    /// The glow rises with every step and is gone once there are photos to look at.
+    /// The glow rises with every step and is gone once there are days to look at.
     private var glowLevel: Double? {
         switch model.phase {
         case .waiting: 0.42
         case .ready: 0.5
         case .scanning: 0.66
+        case .review where model.hasNothingNew && !model.showsBackedUpDays: 0.5
         default: nil
         }
     }

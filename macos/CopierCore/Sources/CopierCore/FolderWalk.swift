@@ -175,7 +175,10 @@ public enum FolderWalk {
         }
         var index = index(of: found, roots: roots)
         // With every file found, the rest does not matter.
-        if !stoppedEarly { index.unreadFolders = unread.map(FolderSync.mountName).sorted() }
+        if !stoppedEarly {
+            index.unreadFolders = unread.map(FolderSync.mountName).sorted()
+            index.unreadRoots = unread.filter(roots.contains).map(FolderSync.mountName).sorted()
+        }
         return index
     }
 

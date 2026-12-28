@@ -261,7 +261,16 @@ public struct BackupScan: Sendable {
             let index = try await source.index(targetKeys: targetKeys, notBefore: notBefore) { step in
                 progress?(ScanEvent(phase: .sources, count: step.count, detail: "\(name): \(step.folder)"))
             }
-            return SourceResult(name: name, kind: source.kind, index: index, succeeded: true)
+            // Without one of its own folders, e.g. while a NAS wakes up, a source was not
+            // checked. What was found elsewhere on it still counts.
+            let unread = index.unreadRoots.first
+            return SourceResult(
+                name: name,
+                kind: source.kind,
+                index: index,
+                succeeded: unread == nil,
+                errorDescription: unread.map { "\($0) could not be read" }
+            )
         } catch {
             // Just the reason: the banner already says the source was not checked.
             var reason = error.localizedDescription

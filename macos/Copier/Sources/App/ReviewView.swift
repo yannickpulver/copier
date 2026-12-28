@@ -7,24 +7,29 @@ struct ReviewView: View {
     @Bindable var model: BackupModel
     @State private var showsBackedUp = false
     @State private var showsRawBackedUp = false
+    @State private var showsOther = false
 
     var body: some View {
+        if model.hasNothingNew {
+            NothingNewView(model: model)
+        } else {
+            review
+        }
+    }
+
+    private var review: some View {
         VStack(spacing: 0) {
             banners
-            if model.canSelectAll || model.hasJPGsOfRaws {
-                SelectAllRow(model: model)
-            }
+            SelectAllRow(model: model)
             Divider()
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    if model.rows.isEmpty {
-                        AllBackedUp(model: model)
-                    }
                     ForEach(model.rows) { row in
                         DayRow(model: model, row: row)
                     }
                     folded(model.rawBackedUpRows, state: "already backed up as RAW", isOpen: $showsRawBackedUp)
                     folded(model.backedUpRows, state: "already backed up", isOpen: $showsBackedUp)
+                    folded(model.otherRows, state: "with only other files", isOpen: $showsOther)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -46,8 +51,11 @@ struct ReviewView: View {
 
     @ViewBuilder private func folded(_ rows: [ReviewRow], state: String, isOpen: Binding<Bool>) -> some View {
         if !rows.isEmpty {
+            // A camera's own files next to the photos are not backed up, so they don't count.
+            let files = rows.flatMap(\.group.defaultFiles)
+            let photos = files.count { $0.reason != .other }
             FoldToggle(
-                text: "\(rows.count) day\(rows.count == 1 ? "" : "s") \(state) · \(FoldToggle.files(rows.reduce(0) { $0 + $1.group.defaultFiles.count }))",
+                text: "\(rows.count) day\(rows.count == 1 ? "" : "s") \(state) · \(FoldToggle.files(photos > 0 ? photos : files.count))",
                 isOpen: isOpen
             )
             .padding(.horizontal, 12)
@@ -76,7 +84,7 @@ struct ReviewView: View {
                 ForEach(model.failedSources, id: \.name) { source in
                     InlineBanner(
                         kind: .warning,
-                        message: "\(problem(source)). Photos stored there look new.",
+                        message: "\(problem(source)). \(source.name == model.unreadLocation?.name ? "Scan again before you back up." : "Photos stored there look new.")",
                         actions: [.init(title: "Retry") { model.startScan() }]
                     )
                 }
@@ -106,41 +114,9 @@ struct ReviewView: View {
     /// `YANU-SSD-1 is not connected`, or why a location that is there could not be read.
     private func problem(_ source: SourceResult) -> String {
         guard let reason = source.errorDescription, !reason.hasSuffix("is not available") else {
-            return "\(source.name) is not connected"
+            return "\(model.placeName(of: source)) is not connected"
         }
-        return "\(source.name) was not checked: \(reason.hasSuffix(".") ? String(reason.dropLast()) : reason)"
-    }
-}
-
-/// Shown instead of days when the card holds nothing new: says so plainly and offers the eject.
-private struct AllBackedUp: View {
-    let model: BackupModel
-
-    var body: some View {
-        let files = model.days.reduce(0) { $0 + $1.files.count }
-        let days = model.days.filter { $0.day != nil }.count
-        VStack(spacing: 14) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 48))
-                .foregroundStyle(Theme.success)
-            VStack(spacing: 4) {
-                Text("Everything is backed up")
-                    .font(.system(size: 20, weight: .semibold))
-                Text("All \(Format.count(files)) files\(days > 1 ? " from \(days) days" : "") on this card are already in your backups\(model.rawBackedUpRows.isEmpty ? "" : ", some only as RAW").")
-                    .font(Theme.secondary)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            Button("Eject card") { model.ejectCard() }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .padding(.top, 4)
-            Text("To copy files again, tick a day under “already backed up”.")
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.vertical, 60)
-        .frame(maxWidth: .infinity)
+        return "\(model.placeName(of: source)) was not checked: \(reason.hasSuffix(".") ? String(reason.dropLast()) : reason)"
     }
 }
 
@@ -163,6 +139,20 @@ private struct TriStateCheckbox: View {
     }
 }
 
+/// Also on the day list of a card with nothing new, where it brings those JPGs back.
+struct JPGsOfRawsToggle: View {
+    @Bindable var model: BackupModel
+
+    var body: some View {
+        Toggle("Include JPGs of backed-up RAWs", isOn: $model.includesJPGsOfRaws)
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .font(Theme.secondary)
+            .fixedSize()
+            .help("Also copy JPGs when the RAW of the same photo is already backed up")
+    }
+}
+
 /// `☑ Select all … 3 of 10 days`.
 private struct SelectAllRow: View {
     @Bindable var model: BackupModel
@@ -179,13 +169,8 @@ private struct SelectAllRow: View {
                 .onTapGesture { model.setTickedAll(!model.isAllTicked) }
             Spacer()
             if model.hasJPGsOfRaws {
-                Toggle("Include JPGs of backed-up RAWs", isOn: $model.includesJPGsOfRaws)
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .font(Theme.secondary)
-                    .fixedSize()
+                JPGsOfRawsToggle(model: model)
                     .padding(.trailing, 14)
-                    .help("Also copy JPGs when the RAW of the same photo is already backed up")
             }
             Text("\(ticked.count) of \(days.count) day\(days.count == 1 ? "" : "s")")
                 .font(Theme.secondary)
@@ -497,7 +482,7 @@ private struct BottomBar: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .keyboardShortcut(.defaultAction)
-                .disabled(model.tickedCount == 0 || model.destination == nil)
+                .disabled(model.tickedCount == 0 || model.destination == nil || model.unreadLocation != nil)
             }
         }
         .padding(.horizontal, 18)
