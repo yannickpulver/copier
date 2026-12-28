@@ -24,6 +24,7 @@ extension CommandLineTool {
         var dateFormat: String
         var separator: String
         var cameraSubfolders: Bool
+        var jpgsOfRaws: Bool
         var syncTarget: String?
         var syncAppendName: Bool
         var appearance: String
@@ -56,6 +57,7 @@ extension CommandLineTool {
             dateFormat: settings.dateFormat,
             separator: settings.folderSeparator,
             cameraSubfolders: settings.cameraSubfolders,
+            jpgsOfRaws: settings.includesJPGsOfRaws,
             syncTarget: settings.syncTarget,
             syncAppendName: settings.syncAppendSourceName,
             appearance: settings.appearance,
@@ -76,6 +78,7 @@ extension CommandLineTool {
             date-format          \(result.dateFormat)
             separator            "\(result.separator)"
             camera-subfolders    \(result.cameraSubfolders)
+            jpgs-of-raws         \(result.jpgsOfRaws)
             sync-target          \(result.syncTarget ?? "-")
             sync-append-name     \(result.syncAppendName)
             appearance           \(result.appearance)
@@ -105,6 +108,7 @@ extension CommandLineTool {
         case "date-format": settings.dateFormat = value
         case "separator": settings.folderSeparator = value
         case "camera-subfolders": settings.cameraSubfolders = try flag()
+        case "jpgs-of-raws": settings.includesJPGsOfRaws = try flag()
         case "sync-target": settings.syncTarget = try destination(value).path
         case "sync-append-name": settings.syncAppendSourceName = try flag()
         case "appearance":

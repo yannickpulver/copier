@@ -23,9 +23,13 @@ extension CommandLineTool {
         Exit codes: 0 done, 1 failed, 2 wrong usage, 130 cancelled.
 
         SCAN AND BACKUP
-          --to <folder>              Destination: a path, or the name of a saved destination
+          (default)                  Days that have a folder at any saved destination go there,
+                                     new folders to the selected one
+          --to <folder>              Everything goes here: a path, or the name of a saved destination
           --skip <location>          Leave out a check location this time
           --skip-check               Treat every file as new
+          --jpgs-of-raws, --no-jpgs-of-raws
+                                     Whether JPGs count as new when their RAW is backed up
 
         SCAN
           --files                    List every file
@@ -62,9 +66,9 @@ extension CommandLineTool {
 
         SETTINGS
           settings set <key> <value>
-              destination, date-format, separator, camera-subfolders, sync-target, sync-append-name,
-              appearance, open-on-card-insert, nas-host, nas-port, nas-user, nas-https,
-              nas-password (an op:// reference, or - for stdin)
+              destination, date-format, separator, camera-subfolders, jpgs-of-raws, sync-target,
+              sync-append-name, appearance, open-on-card-insert, nas-host, nas-port, nas-user,
+              nas-https, nas-password (an op:// reference, or - for stdin)
           settings add|remove destination|check-path|nas-folder <value>
               --fallback             With check-path: only used when the NAS is offline
           nas test | nas folders [<path>] | nas remove

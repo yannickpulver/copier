@@ -105,6 +105,24 @@ private struct FilesBackedUp: BackupIndexSource {
     }
 }
 
+/// Holds files the card does not have in the same form, such as RAWs, under any folder path.
+private struct Holding: BackupIndexSource {
+    let name = "Fake NAS"
+    let kind = SourceKind.local
+    let isFallbackOnly = false
+    let files: [(name: String, size: Int64, folder: String)]
+
+    func index(
+        targetKeys: Set<FileKey>,
+        notBefore: Date?,
+        progress: (@Sendable (ScanProgress) -> Void)?
+    ) async throws -> LocationIndex {
+        var index = LocationIndex()
+        for file in files { index.add(FileKey(name: file.name, size: file.size), folder: URL(fileURLWithPath: file.folder)) }
+        return index
+    }
+}
+
 /// A throwaway temp tree: a card with dated files plus an empty destination.
 private struct Fixture {
     let root: URL
@@ -644,7 +662,8 @@ struct BackupModelTests {
 
         #expect(model.target(for: model.days[0]) == .existing(existing))
         #expect(model.target(for: model.days[1]) == .new(title: ""))
-        #expect(model.folderChoices(for: [model.days[0].day]).sameDay == ["2026.09.18 - Already there"])
+        let place = try #require(model.reachableDestinations.first)
+        #expect(model.sameDayFolders(for: [model.days[0].day], at: place) == ["2026.09.18 - Already there"])
     }
 
     @Test("switching the destination keeps the folder names already typed")
@@ -673,6 +692,149 @@ struct BackupModelTests {
         model.setDestination(fixture.destination)
         try await wait(for: model, until: { $0.existingFolderNames.isEmpty })
         #expect(model.target(for: model.days[1]) == .named("Trip"))
+    }
+
+    /// Two days on the card; the RAWs of the 18th are at a second destination.
+    private func twoPlaces(isMounted: Bool = true) async throws -> (Fixture, BackupModel, nas: URL, folder: URL) {
+        let fixture = try Fixture(days: Self.twoDays)
+        let nas = fixture.root.appendingPathComponent("nas")
+        let folder = nas.appendingPathComponent("2026.09.17 - Trip")
+        if isMounted { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let raws = Holding(files: [("IMG_0001.CR3", 90, folder.path + "/EOS R5"), ("IMG_0002.CR3", 90, folder.path + "/EOS R5")])
+        let model = makeModel(fixture, sources: [raws])
+        model.dependencies.settings.transferDestinations = [fixture.destination.path, nas.path]
+        await model.refreshCards()
+        model.startScan()
+        try await wait(for: model, until: isReview)
+        return (fixture, model, nas, folder)
+    }
+
+    @Test("JPGs go to the folder that holds their RAWs, also at another destination")
+    func jpgsFollowRaws() async throws {
+        let (fixture, model, _, folder) = try await twoPlaces()
+        defer { fixture.remove() }
+        let first = ShootKey(day: model.days[0].day), second = ShootKey(day: model.days[1].day)
+
+        // JPGs of backed-up RAWs are ticked by default.
+        #expect(model.includesJPGsOfRaws && model.hasJPGsOfRaws)
+        #expect(model.tickedCount == 4)
+        #expect(model.target(for: first) == .existing(folder))
+        #expect(model.rawFolder(for: first) == folder)
+        #expect(model.target(for: second) == .new(title: ""))
+        #expect(model.placeName(for: first) == "nas")
+        #expect(model.placeName(for: second) == "destination")
+        #expect(model.bytesPerPlace.map(\.place) == ["destination", "nas"])
+        #expect(model.bytesPerPlace.map(\.bytes) == [7000, 3000])
+        // One folder for everything stays at the selected destination.
+        model.setTicked(day: model.days[1], false)
+        model.sharesFolder = true
+        #expect(model.plan.folders.map(\.url) == [fixture.destination.appendingPathComponent("2026.09.18")])
+        model.sharesFolder = false
+        model.setTickedAll(true)
+
+        model.startBackup()
+        try await wait(for: model, until: isDone)
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("IMG_0001.JPG").path))
+        #expect(FileManager.default.fileExists(atPath: fixture.destination.appendingPathComponent("2026.09.19/IMG_0003.JPG").path))
+    }
+
+    @Test("without the JPGs of backed-up RAWs their days fold away, and come back ticked")
+    func leavesOutJPGsOfRaws() async throws {
+        let (fixture, model, _, folder) = try await twoPlaces()
+        defer { fixture.remove() }
+        let second = ShootKey(day: model.days[1].day)
+        model.setExistingFolder(folder, for: second)
+
+        model.includesJPGsOfRaws = false
+        #expect(model.dependencies.settings.includesJPGsOfRaws == false)
+        #expect(model.tickedCount == 2 && model.isAllTicked)
+        #expect(model.rows.map(\.id) == ["2026-09-19"])
+        #expect(model.rawBackedUpRows.map(\.id) == ["2026-09-18"])
+        #expect(model.backedUpRows.isEmpty)
+        #expect(model.reviewSubtitle == "2 new")
+        #expect(model.plan.fileCount == 2)
+        // A folder picked by hand survives the switch.
+        #expect(model.target(for: second) == .existing(folder))
+
+        model.includesJPGsOfRaws = true
+        #expect(model.tickedCount == 4)
+        #expect(model.rows.count == 2 && model.rawBackedUpRows.isEmpty)
+    }
+
+    @Test("ticking a day that was left out picks its JPGs, not the sidecars next to them")
+    func ticksLeftOutJPGs() async throws {
+        let (fixture, model, _, _) = try await twoPlaces()
+        defer { fixture.remove() }
+        model.includesJPGsOfRaws = false
+        let day = try #require(model.rawBackedUpRows.first?.group)
+        #expect(day.otherCount == 1 && !model.isTicked(day: day))
+        model.setTicked(day: day, true)
+        #expect(model.isFullyTicked(day: day))
+        #expect(model.plan.fileCount == 4)
+    }
+
+    @Test("a new folder can go to another destination, and a picked one stays when the destination changes")
+    func newFolderElsewhere() async throws {
+        let (fixture, model, nas, folder) = try await twoPlaces()
+        defer { fixture.remove() }
+        let first = ShootKey(day: model.days[0].day), second = ShootKey(day: model.days[1].day)
+
+        model.setNewFolder(dated: second.day, at: nas, for: second)
+        #expect(model.awaitsTitle(for: second))
+        model.setName("2026.09.19 - Bern", for: second)
+        #expect(model.placeName(for: second) == "nas")
+        // Renaming keeps the place the field showed.
+        model.setName("2026.09.18 - Paris", for: first)
+        #expect(Set(model.plan.folders.map(\.url)) == [
+            nas.appendingPathComponent("2026.09.18 - Paris"), nas.appendingPathComponent("2026.09.19 - Bern"),
+        ])
+
+        model.setExistingFolder(folder, for: second)
+        model.setDestination(nas)
+        try await wait(for: model, until: { $0.destinations.first?.url.path == nas.path })
+        #expect(model.target(for: second) == .existing(folder))
+    }
+
+    @Test("a day with a folder at another destination goes there, the selected one comes first")
+    func sameDayElsewhere() async throws {
+        let fixture = try Fixture(days: Self.twoDays)
+        defer { fixture.remove() }
+        let nas = fixture.root.appendingPathComponent("nas")
+        for path in ["nas/2026.09.18 - Walk", "nas/2026.09.19 - NAS", "destination/2026.09.19 - Here"] {
+            try FileManager.default.createDirectory(at: fixture.root.appendingPathComponent(path), withIntermediateDirectories: true)
+        }
+        let model = makeModel(fixture)
+        model.dependencies.settings.transferDestinations = [nas.path]
+        await model.refreshCards()
+        model.startScan()
+        try await wait(for: model, until: isReview)
+        #expect(model.plan.folders.map(\.url.lastPathComponent) == ["2026.09.18 - Walk", "2026.09.19 - Here"])
+    }
+
+    @Test("a destination that is not mounted is named, its days get a new folder")
+    func missedDestination() async throws {
+        let (fixture, model, nas, folder) = try await twoPlaces(isMounted: false)
+        defer { fixture.remove() }
+        #expect(model.missedDestinations.map(\.destination.url.path) == [nas.path])
+        #expect(model.missedDestinations.map(\.days) == [1])
+        #expect(model.target(for: model.days[0]) == .new(title: ""))
+
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        model.refreshDestinationInfo()
+        try await wait(for: model, until: { $0.missedDestinations.isEmpty })
+        #expect(model.target(for: model.days[0]) == .existing(folder))
+    }
+
+    @Test("NAS folders match their mounted share, names stay short")
+    func destinationNames() {
+        let adventure = BackupDestination(url: URL(fileURLWithPath: "/Volumes/yannick/Photos/2026/Adventure"), isNetwork: true)
+        #expect(adventure.holds(URL(fileURLWithPath: "/yannick/Photos/2026/Adventure/2026.10.31 - Bern")))
+        #expect(adventure.holds(URL(fileURLWithPath: "/Volumes/yannick/Photos/2026/Adventure/2026.10.31 - Bern")))
+        #expect(!adventure.holds(URL(fileURLWithPath: "/yannick/Photos/2026/Work/2026.10.31 - Bern")))
+        #expect(adventure.shortName == "NAS" && adventure.name == "NAS · Adventure")
+        #expect(BackupDestination(url: URL(fileURLWithPath: "/Volumes/SSD-1")).name == "SSD-1")
+        #expect(BackupDestination(url: URL(fileURLWithPath: "/Volumes/SSD-1/Photos")).name == "SSD-1 · Photos")
+        #expect(BackupDestination(url: URL(fileURLWithPath: "/Users/me/Desktop")).name == "Desktop")
     }
 
     @Test("a folder sorted on the card becomes its own block, named after it")

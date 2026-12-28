@@ -111,6 +111,32 @@ struct CommandLineToolTests {
         #expect(try await fixture.files() == ["Iceland/B.JPG", "Iceland/C.MOV", "Iceland/D.JPG", "Old/A.JPG", "Old/x.jpg"])
     }
 
+    @Test("JPGs follow their RAWs to another destination, --to and --no-jpgs-of-raws change that")
+    func jpgsOfRaws() async throws {
+        let fixture = try Fixture()
+        try fixture.write("nas/2026.11.01 - Walk/A.CR3", size: 500)
+        let nas = fixture.root.appendingPathComponent("nas").path
+        fixture.settings.transferDestinations = [fixture.destination.path, nas]
+        fixture.settings.checkPaths = [CheckPath(path: nas)]
+
+        #expect(await fixture.run("backup", "--no-jpgs-of-raws", "--json") == 0)
+        #expect(try fixture.json()["files"] as? Int == 3)
+        #expect(fixture.settings.includesJPGsOfRaws)
+        #expect(await fixture.run("settings", "set", "jpgs-of-raws", "off") == 0)
+        #expect(await fixture.run("backup", "--json") == 0)
+        #expect(try fixture.json()["files"] as? Int == 3)
+        #expect(await fixture.run("settings", "set", "jpgs-of-raws", "on") == 0)
+        #expect(await fixture.run("backup", "--to", "destination", "--json") == 0)
+        let folders = try #require(try fixture.json()["folders"] as? [[String: Any]])
+        #expect(folders.allSatisfy { ($0["path"] as? String)?.hasPrefix(fixture.destination.path) == true })
+
+        #expect(await fixture.run("scan") == 0)
+        #expect(fixture.output.contains { $0.contains("2026.11.01 - Walk  in \(nas)") })
+        #expect(await fixture.run("backup", "--run") == 0)
+        #expect(try await fixture.files(in: "nas") == ["2026.11.01 - Walk/A.CR3", "2026.11.01 - Walk/A.JPG"])
+        #expect(try await fixture.files().count == 3)
+    }
+
     @Test("A split day takes one folder per block")
     func splitDay() async throws {
         let fixture = try Fixture()

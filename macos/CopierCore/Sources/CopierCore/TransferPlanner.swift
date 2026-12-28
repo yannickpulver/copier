@@ -60,11 +60,14 @@ public struct PlanGroup: Sendable {
     public var day: Day?
     public var target: FolderTarget
     public var files: [MediaFile]
+    /// Where a new folder is created; the plan's destination when `nil`.
+    public var destination: URL?
 
-    public init(day: Day?, target: FolderTarget, files: [MediaFile]) {
+    public init(day: Day?, target: FolderTarget, files: [MediaFile], destination: URL? = nil) {
         self.day = day
         self.target = target
         self.files = files
+        self.destination = destination
     }
 }
 
@@ -111,7 +114,7 @@ public enum TransferPlanner {
     ) -> TransferPlan {
         var folders: [PlannedFolder] = []
         for group in groups where !group.files.isEmpty {
-            let planned = folder(for: group.day, target: group.target, files: group.files, destination: destination, dateFormat: dateFormat, separator: separator)
+            let planned = folder(for: group.day, target: group.target, files: group.files, destination: group.destination ?? destination, dateFormat: dateFormat, separator: separator)
             if let index = folders.firstIndex(where: { $0.url.path == planned.url.path }) {
                 folders[index].files += planned.files
                 folders[index].isNew = folders[index].isNew && planned.isNew

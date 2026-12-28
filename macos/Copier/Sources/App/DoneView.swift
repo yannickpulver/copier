@@ -41,6 +41,8 @@ struct DoneView: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                .help(folder.path)
+                            TagChip(text: model.placeName(of: folder))
                             Button("Show in Finder") { FolderPanel.reveal([folder]) }
                                 .buttonStyle(.link)
                                 .font(Theme.secondary)
@@ -103,7 +105,13 @@ struct DoneView: View {
     private var summary: String {
         var parts: [String] = []
         if let progress = model.progress { parts.append(Format.bytes(progress.bytesTotal)) }
-        if let destination = model.destination { parts.append("to \(Format.destinationLabel(destination))") }
+        let folders = model.result?.folders ?? []
+        let places = folders.map(model.placeName(of:)).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        if places.count > 1 {
+            parts.append("to \(places.formatted(.list(type: .and)))")
+        } else if let destination = folders.first?.deletingLastPathComponent() ?? model.destination {
+            parts.append("to \(Format.destinationLabel(destination))")
+        }
         parts.append(failures.isEmpty ? "all verified" : "\(failures.count) failed")
         return parts.joined(separator: " · ")
     }
